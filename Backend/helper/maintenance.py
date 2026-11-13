@@ -16,6 +16,7 @@ from Backend.config import Telegram
 from Backend.helper.encrypt import decode_string
 from Backend.helper.pyro import clean_filename, get_readable_file_size, remove_urls, to_utc_isoformat
 from Backend.helper.metadata import metadata
+from Backend.helper import stage
 from Backend.helper.task_manager import delete_message
 from Backend.logger import LOGGER
 
@@ -44,12 +45,16 @@ class OperationProgress:
     skipped_no_file: int = 0
     failed_metadata: int = 0
     errors: int = 0
+    stage_copied: int = 0
+    stage_copy_failed: int = 0
+    stage_dead_copied: int = 0
+    stage_dead_lost: int = 0
     start_time: float = 0
     end_time: float = 0
     error_message: str = ""
     channel_name: str = ""
     mode_label: str = ""
-    tidy_target: str = "both"  # "both", "videos", "unsorted"
+    tidy_target: str = "both"  # "both", "videos", "unsorted", "stage"
     
     def to_dict(self) -> dict:
         elapsed = (self.end_time or time.time()) - self.start_time if self.start_time else 0
@@ -72,6 +77,10 @@ class OperationProgress:
             "skipped_no_file": self.skipped_no_file,
             "failed_metadata": self.failed_metadata,
             "errors": self.errors,
+            "stage_copied": self.stage_copied,
+            "stage_copy_failed": self.stage_copy_failed,
+            "stage_dead_copied": self.stage_dead_copied,
+            "stage_dead_lost": self.stage_dead_lost,
             "elapsed_seconds": elapsed,
             "channel_name": self.channel_name,
             "mode_label": self.mode_label,
@@ -334,9 +343,13 @@ async def run_tidy(bot, target: str = "both") -> OperationProgress:
     target_labels = {
         "both": "Videos + Unsorted Files",
         "videos": "Videos Only",
-        "unsorted": "Unsorted Files Only"
+        "unsorted": "Unsorted Files Only",
+        "stage": "Stage Channel (dead messages)"
     }
     _current_operation.mode_label = target_labels.get(target, target)
+    
+    if target == "stage":
+        return await _run_stage_tidy_operation(bot, _current_operation)
     
     try:
         # Count totals based on target
@@ -511,6 +524,36 @@ async def run_tidy(bot, target: str = "both") -> OperationProgress:
     return _current_operation
 
 
+async def _run_stage_tidy_operation(bot, progress: OperationProgress) -> OperationProgress:
+    """Tidy the stage channel: delete dead stage messages and their copy mappings."""
+    def sync(stats: dict):
+        progress.total_items = stats["total"]
+        progress.processed_items = stats["scanned"]
+        progress.checked = stats["checked"]
+        progress.removed = stats["removed"]
+        progress.stage_dead_copied = stats["stage_dead_copied"]
+        progress.stage_dead_lost = stats["stage_dead_lost"]
+        progress.errors = stats["errors"]
+    
+    async def on_progress(stats: dict):
+        sync(stats)
+    
+    try:
+        progress.current_step = "Checking stage messages..."
+        stats = await stage.run_stage_tidy(bot, on_progress, is_cancel_requested)
+        sync(stats)
+        progress.end_time = time.time()
+        progress.status = "cancelled" if _cancel_requested else "completed"
+        progress.current_step = "Cancelled" if _cancel_requested else "Done"
+    except Exception as e:
+        LOGGER.error(f"[Tidy][Stage] Error: {e}")
+        progress.status = "error"
+        progress.error_message = str(e)
+        progress.end_time = time.time()
+    
+    return progress
+
+
 # -------------------------------
 # Scan Core Logic
 # -------------------------------
@@ -579,12 +622,12 @@ async def build_existing_msg_ids() -> Tuple[Set[Tuple[str, int]], Set[Tuple[str,
     return all_existing, video_existing, unsorted_existing
 
 
-async def process_unsorted_scan_message(bot, message, stats: dict, progress: OperationProgress, error: str = None) -> bool:
+async def process_unsorted_scan_message(bot, message, stats: dict, progress: OperationProgress, error: str = None, source_message=None) -> bool:
     """Process a non-video message and add to unsorted collection."""
     try:
         from Backend.pyrofork.plugins.unsorted_receiver import handle_unsorted_file
         
-        result = await handle_unsorted_file(bot, message, error=error)
+        result = await handle_unsorted_file(bot, message, error=error, source_message=source_message)
         
         if result:
             stats["unsorted_added"] += 1
@@ -602,10 +645,11 @@ async def process_unsorted_scan_message(bot, message, stats: dict, progress: Ope
         return False
 
 
-async def process_scan_message(bot, message, stats: dict, progress: OperationProgress) -> bool:
+async def process_scan_message(bot, message, stats: dict, progress: OperationProgress, source_message=None) -> bool:
     """
     Process a single message for scan operation.
     Videos go to movies/TV, non-videos go to unsorted.
+    `source_message` is the stage message when `message` is its AUTH_CHANNEL copy.
     """
     try:
         # Check if it's a video
@@ -625,7 +669,7 @@ async def process_scan_message(bot, message, stats: dict, progress: OperationPro
                 LOGGER.warning(f"[Scan] Metadata failed for video: {title}")
                 stats["failed_metadata"] += 1
                 # Fall back to unsorted
-                return await process_unsorted_scan_message(bot, message, stats, progress, error="Metadata lookup failed")
+                return await process_unsorted_scan_message(bot, message, stats, progress, error="Metadata lookup failed", source_message=source_message)
             
             metadata_info['file_size_bytes'] = file.file_size
             metadata_info['telegram_date'] = to_utc_isoformat(message.date)
@@ -651,7 +695,7 @@ async def process_scan_message(bot, message, stats: dict, progress: OperationPro
         
         # Non-video file - add to unsorted
         elif message.document or message.audio or message.voice or message.video_note or message.animation:
-            return await process_unsorted_scan_message(bot, message, stats, progress)
+            return await process_unsorted_scan_message(bot, message, stats, progress, source_message=source_message)
         
         else:
             # No file attachment
@@ -733,7 +777,9 @@ async def run_scan(
         "skipped_unsorted": 0,
         "failed_metadata": 0,
         "failed_insert": 0,
-        "errors": 0
+        "errors": 0,
+        "stage_copied": 0,
+        "stage_copy_failed": 0
     }
     
     RATE_LIMIT_DELAY = 0.3
@@ -748,6 +794,8 @@ async def run_scan(
         # Build existing message IDs (returns all, videos, unsorted sets)
         existing_msg_ids, video_msg_ids, unsorted_msg_ids = await build_existing_msg_ids()
         LOGGER.info(f"[Scan] Found {len(existing_msg_ids)} existing entries (Videos: {len(video_msg_ids)}, Unsorted: {len(unsorted_msg_ids)})")
+        stage_scanned = any(stage.is_stage_channel(ch) for ch in channels)
+        copied_stage_ids = await stage.get_copied_stage_ids() if stage_scanned else set()
         
         if _cancel_requested:
             _current_operation.status = "cancelled"
@@ -762,20 +810,27 @@ async def run_scan(
             
             chat_id = normalize_channel_id(channel_id)
             raw_channel_id = get_raw_channel_id(channel_id)
+            is_stage = stage.is_stage_channel(channel_id)
             
             try:
                 chat = await bot.get_chat(chat_id)
                 _current_operation.channel_name = chat.title or str(channel_id)
             except Exception:
                 _current_operation.channel_name = str(channel_id)
+            if is_stage:
+                _current_operation.channel_name += " (Stage)"
             
-            # Find max known msg_id for this channel
-            max_known_msg_id = 0
-            for (ch, msg_id) in existing_msg_ids:
-                if ch == raw_channel_id and msg_id > max_known_msg_id:
-                    max_known_msg_id = msg_id
-            
-            upper_bound = max_known_msg_id + SCAN_BUFFER
+            if is_stage:
+                # Stage messages are tracked by the copy mapping, not by catalog entries
+                upper_bound = await stage.get_stage_upper_bound(copied_stage_ids, SCAN_BUFFER)
+            else:
+                # Find max known msg_id for this channel
+                max_known_msg_id = 0
+                for (ch, msg_id) in existing_msg_ids:
+                    if ch == raw_channel_id and msg_id > max_known_msg_id:
+                        max_known_msg_id = msg_id
+                
+                upper_bound = max_known_msg_id + SCAN_BUFFER
             lower_bound = 1
             current_id = upper_bound
             messages_scanned = 0
@@ -842,13 +897,23 @@ async def run_scan(
                     
                     # Classify message and process appropriately
                     msg_key = (raw_channel_id, message.id)
-                    if msg_key in existing_msg_ids:
+                    if is_stage and message.id in copied_stage_ids:
+                        stats["already_processed"] += 1
+                    elif not is_stage and msg_key in existing_msg_ids:
                         stats["already_processed"] += 1
                         # Track breakdown: was it a video or unsorted?
                         if msg_key in video_msg_ids:
                             stats["already_processed_videos"] += 1
                         elif msg_key in unsorted_msg_ids:
                             stats["already_processed_unsorted"] += 1
+                    elif is_stage and stage.get_stage_file(message):
+                        # Stage media is copied into AUTH_CHANNEL first; the copy is what gets indexed
+                        copy = await stage.copy_to_auth(bot, message, stats)
+                        if copy:
+                            # The AUTH pass of this scan must not ingest the copy a second time
+                            existing_msg_ids.add((get_raw_channel_id(copy.chat.id), copy.id))
+                            await process_scan_message(bot, copy, stats, _current_operation, source_message=message)
+                        await asyncio.sleep(RATE_LIMIT_DELAY)
                     elif message.video or (message.document and message.document.mime_type and 
                             message.document.mime_type.startswith("video/")):
                         # Video file -> try movie/TV, fallback to unsorted
@@ -877,6 +942,8 @@ async def run_scan(
                         _current_operation.skipped_no_file = stats["skipped_no_file"]
                         _current_operation.unsorted_added = stats["unsorted_added"]
                         _current_operation.failed_metadata = stats["failed_metadata"]
+                        _current_operation.stage_copied = stats["stage_copied"]
+                        _current_operation.stage_copy_failed = stats["stage_copy_failed"]
                 
                 # Update progress at end of each batch
                 _current_operation.processed_items = messages_scanned
@@ -887,6 +954,8 @@ async def run_scan(
                 _current_operation.skipped_no_file = stats["skipped_no_file"]
                 _current_operation.unsorted_added = stats["unsorted_added"]
                 _current_operation.failed_metadata = stats["failed_metadata"]
+                _current_operation.stage_copied = stats["stage_copied"]
+                _current_operation.stage_copy_failed = stats["stage_copy_failed"]
                 
                 current_id = batch_start - 1
                 await asyncio.sleep(0.05)
@@ -899,6 +968,8 @@ async def run_scan(
         _current_operation.already_processed_unsorted = stats["already_processed_unsorted"]
         _current_operation.skipped_no_file = stats["skipped_no_file"]
         _current_operation.failed_metadata = stats["failed_metadata"]
+        _current_operation.stage_copied = stats["stage_copied"]
+        _current_operation.stage_copy_failed = stats["stage_copy_failed"]
         _current_operation.movies_added = stats["movies_added"]
         _current_operation.tv_added = stats["tv_added"]
         _current_operation.unsorted_added = stats["unsorted_added"]
@@ -925,6 +996,11 @@ def get_auth_channels() -> list:
     elif channels:
         return [channels]
     return []
+
+
+def get_stage_channel() -> Optional[str]:
+    """Get the configured STAGE_CHANNEL, or None when stage features are off"""
+    return stage.get_stage_channel() or None
 
 
 async def reset_operation():

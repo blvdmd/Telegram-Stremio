@@ -18,8 +18,10 @@ from Backend.helper.maintenance import (
     is_operation_running,
     request_cancel,
     get_auth_channels,
+    get_stage_channel,
     reset_operation,
 )
+from Backend.helper.stage import get_scan_targets
 from Backend.logger import LOGGER
 
 router = APIRouter(prefix="/api/maintenance", tags=["Maintenance"])
@@ -29,11 +31,11 @@ router = APIRouter(prefix="/api/maintenance", tags=["Maintenance"])
 # Request Models
 # -------------------------------
 class TidyRequest(BaseModel):
-    target: str = "both"  # "both", "videos", "unsorted"
+    target: str = "both"  # "both", "videos", "unsorted", "stage"
 
 
 class ScanRequest(BaseModel):
-    channels: Optional[List[str]] = None  # None means all channels
+    channels: Optional[List[str]] = None  # None or [] means all channels (stage first)
     mode: str = "date"  # "date" or "count"
     date_preset: Optional[str] = None  # "24h", "7d", "30d", "90d", "all", "custom"
     start_date: Optional[str] = None  # For custom date range (YYYY-MM-DD)
@@ -98,25 +100,30 @@ async def run_scan_background(channels, mode, start_date, end_date, limit, mode_
 # -------------------------------
 @router.get("/channels")
 async def get_channels():
-    """Get list of configured AUTH_CHANNELs with names for scan operation"""
+    """Get list of configured AUTH_CHANNELs (plus STAGE_CHANNEL) with names for scan operation"""
     from Backend.helper.maintenance import normalize_channel_id
     
-    channel_ids = get_auth_channels()
-    channels = []
-    
-    for ch_id in channel_ids:
-        channel_info = {"id": str(ch_id), "name": str(ch_id)}
-        
+    async def channel_name(ch_id) -> str:
         # Try to get channel name if bot is connected
         if StreamBot.is_connected:
             try:
-                chat_id = normalize_channel_id(ch_id)
-                chat = await StreamBot.get_chat(chat_id)
-                channel_info["name"] = chat.title or str(ch_id)
+                chat = await StreamBot.get_chat(normalize_channel_id(ch_id))
+                return chat.title or str(ch_id)
             except Exception:
                 pass  # Keep ID as name if lookup fails
-        
-        channels.append(channel_info)
+        return str(ch_id)
+    
+    channels = []
+    for ch_id in get_auth_channels():
+        channels.append({"id": str(ch_id), "name": await channel_name(ch_id)})
+    
+    stage_channel = get_stage_channel()
+    if stage_channel:
+        channels.append({
+            "id": stage_channel,
+            "name": f"{await channel_name(stage_channel)} (Stage)",
+            "stage": True,
+        })
     
     return {
         "channels": channels,
@@ -177,10 +184,16 @@ async def start_tidy(request: TidyRequest = TidyRequest()):
         }
     
     # Validate target
-    if request.target not in ("both", "videos", "unsorted"):
+    if request.target not in ("both", "videos", "unsorted", "stage"):
         return {
             "success": False,
-            "error": "Invalid target. Must be 'both', 'videos', or 'unsorted'"
+            "error": "Invalid target. Must be 'both', 'videos', 'unsorted', or 'stage'"
+        }
+    
+    if request.target == "stage" and not get_stage_channel():
+        return {
+            "success": False,
+            "error": "STAGE_CHANNEL is not configured"
         }
     
     # Check if bot is connected
@@ -222,15 +235,22 @@ async def start_scan(request: ScanRequest):
     await reset_operation()
     
     # Determine channels to scan
-    all_channels = get_auth_channels()
-    if not all_channels:
+    if not get_auth_channels():
         return {
             "success": False,
             "error": "No AUTH_CHANNELs configured"
         }
     
+    # Requested IDs are filtered to configured targets and kept in target order (stage first)
+    all_channels = get_scan_targets()
     if request.channels:
-        channels = request.channels
+        requested = {str(ch).strip() for ch in request.channels}
+        channels = [ch for ch in all_channels if ch in requested]
+        if not channels:
+            return {
+                "success": False,
+                "error": "None of the requested channels are configured for scanning"
+            }
     else:
         channels = all_channels
     

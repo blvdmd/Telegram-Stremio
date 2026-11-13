@@ -21,6 +21,13 @@ from Backend.helper.custom_filter import CustomFilters
 from Backend.helper.encrypt import decode_string
 from Backend.helper.pyro import clean_filename, get_readable_file_size, remove_urls, to_utc_isoformat
 from Backend.helper.metadata import metadata
+from Backend.helper.stage import (
+    copy_to_auth,
+    get_copied_stage_ids,
+    get_scan_targets,
+    get_stage_upper_bound,
+    is_stage_channel,
+)
 from Backend.logger import LOGGER
 
 
@@ -94,6 +101,12 @@ async def get_channel_title(bot: Client, channel_id: str) -> str:
         return f"Channel {channel_id}"
 
 
+async def get_target_title(bot: Client, channel_id: str) -> str:
+    """Channel title for display, marking the stage channel"""
+    title = await get_channel_title(bot, channel_id)
+    return f"{title} (Stage)" if is_stage_channel(channel_id) else title
+
+
 async def build_existing_msg_ids() -> tuple:
     """
     Build sets of all message IDs already in database (movies, TV, and unsorted)
@@ -141,10 +154,11 @@ async def build_existing_msg_ids() -> tuple:
     return all_existing, video_existing, unsorted_existing
 
 
-async def process_video_message(bot: Client, message: Message, stats: dict) -> bool:
+async def process_video_message(bot: Client, message: Message, stats: dict, source_message: Message = None) -> bool:
     """
     Process a video message, same logic as receiver.py
     If metadata fails, falls back to unsorted collection.
+    `source_message` is the stage message when `message` is its AUTH_CHANNEL copy.
     Returns True if file was added, False otherwise
     """
     try:
@@ -159,7 +173,7 @@ async def process_video_message(bot: Client, message: Message, stats: dict) -> b
             LOGGER.warning(f"[ScanFiles] Metadata failed for video: {title} (ID: {msg_id})")
             stats["failed_metadata"] += 1
             # Fall back to unsorted collection
-            result = await process_unsorted_message(bot, message, stats, error="Metadata lookup failed")
+            result = await process_unsorted_message(bot, message, stats, error="Metadata lookup failed", source_message=source_message)
             return result
         
         # Store additional telegram metadata
@@ -190,7 +204,7 @@ async def process_video_message(bot: Client, message: Message, stats: dict) -> b
         return False
 
 
-async def process_unsorted_message(bot: Client, message: Message, stats: dict, error: str = None) -> bool:
+async def process_unsorted_message(bot: Client, message: Message, stats: dict, error: str = None, source_message: Message = None) -> bool:
     """
     Process a non-video message and add to unsorted collection.
     Returns True if file was added, False otherwise.
@@ -198,7 +212,7 @@ async def process_unsorted_message(bot: Client, message: Message, stats: dict, e
     try:
         from Backend.pyrofork.plugins.unsorted_receiver import handle_unsorted_file
         
-        result = await handle_unsorted_file(bot, message, error=error)
+        result = await handle_unsorted_file(bot, message, error=error, source_message=source_message)
         
         if result:
             stats["unsorted_added"] += 1
@@ -352,11 +366,11 @@ async def go_back(client: Client, query: CallbackQuery):
 # UI Display Functions
 # -------------------------------
 async def show_channel_selection(message: Message):
-    """Show channel selection if multiple AUTH_CHANNELs"""
+    """Show channel selection if there are multiple scan targets"""
     buttons = []
     
-    for channel_id in Telegram.AUTH_CHANNEL:
-        title = await get_channel_title(message._client, channel_id)
+    for channel_id in get_scan_targets():
+        title = await get_target_title(message._client, channel_id)
         buttons.append([InlineKeyboardButton(title, callback_data=f"scan_channel_{channel_id}")])
     
     buttons.append([InlineKeyboardButton("🌐 All Channels", callback_data="scan_channel_all")])
@@ -378,7 +392,7 @@ async def show_mode_selection(message: Message):
     
     # Add back button only if multiple channels
     last_row = []
-    if len(Telegram.AUTH_CHANNEL) > 1:
+    if len(get_scan_targets()) > 1:
         last_row.append(InlineKeyboardButton("⬅️ Back", callback_data="scan_back_channel"))
     last_row.append(InlineKeyboardButton("❌ Cancel", callback_data="scan_cancel"))
     buttons.append(last_row)
@@ -455,9 +469,10 @@ async def start_scan(client: Client, status_message: Message, user_id: int):
     # Determine channels to scan
     channel_selection = state.get("channels", "all")
     if channel_selection == "all":
-        channels_to_scan = Telegram.AUTH_CHANNEL
+        channels_to_scan = get_scan_targets()
     else:
         channels_to_scan = [channel_selection]
+    stage_scanned = any(is_stage_channel(ch) for ch in channels_to_scan)
     
     # Get scan parameters
     mode = state.get("mode")
@@ -484,7 +499,9 @@ async def start_scan(client: Client, status_message: Message, user_id: int):
         "skipped_unsorted": 0,
         "failed_metadata": 0,
         "failed_insert": 0,
-        "errors": 0
+        "errors": 0,
+        "stage_copied": 0,
+        "stage_copy_failed": 0
     }
     
     start_time = time.time()
@@ -503,6 +520,7 @@ async def start_scan(client: Client, status_message: Message, user_id: int):
     
     existing_msg_ids, video_msg_ids, unsorted_msg_ids = await build_existing_msg_ids()
     LOGGER.info(f"[ScanFiles] Found {len(existing_msg_ids)} existing entries (Videos: {len(video_msg_ids)}, Unsorted: {len(unsorted_msg_ids)})")
+    copied_stage_ids = await get_copied_stage_ids() if stage_scanned else set()
     
     if SCAN_CANCEL_REQUESTED:
         await status_message.edit_text("❌ Scan cancelled.")
@@ -513,7 +531,7 @@ async def start_scan(client: Client, status_message: Message, user_id: int):
     # Get channel titles for display
     channel_titles = []
     for ch in channels_to_scan:
-        title = await get_channel_title(client, ch)
+        title = await get_target_title(client, ch)
         channel_titles.append(title)
     
     channels_display = "\n   • ".join(channel_titles) if len(channel_titles) > 1 else channel_titles[0]
@@ -525,21 +543,26 @@ async def start_scan(client: Client, status_message: Message, user_id: int):
         
         chat_id = normalize_channel_id(channel_id)
         raw_channel_id = get_raw_channel_id(channel_id)
-        channel_title = await get_channel_title(client, channel_id)
+        channel_title = await get_target_title(client, channel_id)
+        is_stage = is_stage_channel(channel_id)
         
         try:
-            # Find the highest message ID we know about in this channel from DB
-            max_known_msg_id = 0
-            for (ch, msg_id) in existing_msg_ids:
-                if ch == raw_channel_id and msg_id > max_known_msg_id:
-                    max_known_msg_id = msg_id
-            
-            LOGGER.info(f"[ScanFiles] Channel {raw_channel_id}: max known msg_id from DB = {max_known_msg_id}")
-            
-            # Calculate scan range using SCAN_BUFFER to handle gaps from deletions
-            # upper_bound: max_known + buffer (catches new messages beyond what we know)
-            # lower_bound: always 1, we rely on limit/date checks to stop early
-            upper_bound = max_known_msg_id + SCAN_BUFFER
+            if is_stage:
+                # Stage messages are tracked by the copy mapping, not by catalog entries
+                upper_bound = await get_stage_upper_bound(copied_stage_ids, SCAN_BUFFER)
+            else:
+                # Find the highest message ID we know about in this channel from DB
+                max_known_msg_id = 0
+                for (ch, msg_id) in existing_msg_ids:
+                    if ch == raw_channel_id and msg_id > max_known_msg_id:
+                        max_known_msg_id = msg_id
+                
+                LOGGER.info(f"[ScanFiles] Channel {raw_channel_id}: max known msg_id from DB = {max_known_msg_id}")
+                
+                # Calculate scan range using SCAN_BUFFER to handle gaps from deletions
+                # upper_bound: max_known + buffer (catches new messages beyond what we know)
+                # lower_bound: always 1, we rely on limit/date checks to stop early
+                upper_bound = max_known_msg_id + SCAN_BUFFER
             lower_bound = 1
             
             LOGGER.info(f"[ScanFiles] Scan range: {lower_bound} to {upper_bound}")
@@ -610,20 +633,32 @@ async def start_scan(client: Client, status_message: Message, user_id: int):
                     
                     # Classify message FIRST (before checking limit)
                     msg_key = (raw_channel_id, message.id)
-                    if msg_key in existing_msg_ids:
+                    is_video = message.video or (message.document and message.document.mime_type and message.document.mime_type.startswith("video/"))
+                    has_file = is_video or message.document or message.audio or message.voice or message.video_note or message.animation
+                    if is_stage and message.id in copied_stage_ids:
+                        stats["already_processed"] += 1
+                    elif not is_stage and msg_key in existing_msg_ids:
                         stats["already_processed"] += 1
                         # Track breakdown: was it a video or unsorted?
                         if msg_key in video_msg_ids:
                             stats["already_processed_videos"] += 1
                         elif msg_key in unsorted_msg_ids:
                             stats["already_processed_unsorted"] += 1
-                    elif message.video or (message.document and message.document.mime_type and message.document.mime_type.startswith("video/")):
-                        # Video file -> try movie/TV, fallback to unsorted
-                        await process_video_message(client, message, stats)
-                        await asyncio.sleep(RATE_LIMIT_DELAY)
-                    elif message.document or message.audio or message.voice or message.video_note or message.animation:
-                        # Non-video file -> unsorted collection
-                        await process_unsorted_message(client, message, stats)
+                    elif has_file:
+                        # Stage media is copied into AUTH_CHANNEL first; the copy is what gets indexed
+                        target, source_message = message, None
+                        if is_stage:
+                            target, source_message = await copy_to_auth(client, message, stats), message
+                            if target:
+                                # The AUTH pass of this scan must not ingest the copy a second time
+                                existing_msg_ids.add((get_raw_channel_id(target.chat.id), target.id))
+                        if target:
+                            if is_video:
+                                # Video file -> try movie/TV, fallback to unsorted
+                                await process_video_message(client, target, stats, source_message=source_message)
+                            else:
+                                # Non-video file -> unsorted collection
+                                await process_unsorted_message(client, target, stats, source_message=source_message)
                         await asyncio.sleep(RATE_LIMIT_DELAY)
                     else:
                         # No file attachment
@@ -654,6 +689,10 @@ async def start_scan(client: Client, status_message: Message, user_id: int):
     elapsed = time.time() - start_time
     total_videos = stats["movies_added"] + stats["tv_added"]
     total_added = total_videos + stats["unsorted_added"]
+    stage_report = (
+        f"🗂 Stage copied to AUTH: {format_number(stats['stage_copied'])}\n"
+        f"❌ Stage copy failed: {format_number(stats['stage_copy_failed'])}\n"
+    ) if stage_scanned else ""
     
     if SCAN_CANCEL_REQUESTED:
         report = (
@@ -681,6 +720,8 @@ async def start_scan(client: Client, status_message: Message, user_id: int):
             f"🚫 Skipped (no media or file): {format_number(stats['skipped_no_file'])}\n"
             f"⚠️ Failed (metadata), moved to unsorted: {format_number(stats['failed_metadata'])}"
         )
+        if stage_report:
+            report += "\n" + stage_report.rstrip("\n")
     else:
         if stats["messages_checked"] == 0:
             report = (
@@ -713,6 +754,7 @@ async def start_scan(client: Client, status_message: Message, user_id: int):
             report += (
                 f"🚫 Skipped (no media or file): {format_number(stats['skipped_no_file'])}\n"
                 f"⚠️ Failed (metadata), moved to unsorted: {format_number(stats['failed_metadata'])}\n"
+                f"{stage_report}"
                 f"⏱️ Time taken: {format_eta(elapsed)}"
             )
             
@@ -874,10 +916,11 @@ async def scan_files_handler(client: Client, message: Message):
     
     # Initialize state
     SCAN_STATE[user_id] = {}
+    scan_targets = get_scan_targets()
     
     # If single channel, skip channel selection
-    if len(Telegram.AUTH_CHANNEL) == 1:
-        SCAN_STATE[user_id]["channels"] = Telegram.AUTH_CHANNEL[0]
+    if len(scan_targets) == 1:
+        SCAN_STATE[user_id]["channels"] = scan_targets[0]
         status_msg = await message.reply_text(
             "📂 **Scan Files**\n\n"
             "Preparing...",

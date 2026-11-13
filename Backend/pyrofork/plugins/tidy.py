@@ -17,6 +17,7 @@ from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQ
 from Backend import db, unsorted_collection
 from Backend.helper.custom_filter import CustomFilters
 from Backend.helper.encrypt import decode_string
+from Backend.helper.stage import get_stage_channel, run_stage_tidy
 from Backend.helper.task_manager import delete_message
 from Backend.logger import LOGGER
 
@@ -61,20 +62,27 @@ async def cancel_tidy(_, query: CallbackQuery):
     await query.answer("Cancelled")
 
 
-@Client.on_callback_query(filters.regex(r"^tidy_target_(both|videos|unsorted)$"))
+@Client.on_callback_query(filters.regex(r"^tidy_target_(both|videos|unsorted|stage)$"))
 async def select_tidy_target(client: Client, query: CallbackQuery):
     """Handle tidy target selection"""
     global TIDY_CANCEL_REQUESTED
     TIDY_CANCEL_REQUESTED = False
     
     user_id = query.from_user.id
-    target = query.data.split("_")[2]  # "both", "videos", or "unsorted"
+    target = query.data.split("_")[2]  # "both", "videos", "unsorted", or "stage"
+    
+    if target == "stage" and not get_stage_channel():
+        await query.answer("STAGE_CHANNEL is not configured.", show_alert=True)
+        return
     
     TIDY_STATE[user_id] = {"target": target}
     await query.answer()
     
     # Start the tidy operation
-    await run_tidy_operation(client, query.message, user_id, target)
+    if target == "stage":
+        await run_stage_tidy_operation(client, query.message, user_id)
+    else:
+        await run_tidy_operation(client, query.message, user_id, target)
 
 
 # -------------------------------
@@ -541,6 +549,82 @@ async def run_tidy_operation(client: Client, status_message, user_id: int, targe
 
 
 # -------------------------------
+# STAGE CHANNEL TIDY
+# -------------------------------
+async def run_stage_tidy_operation(client: Client, status_message, user_id: int):
+    """Delete stage messages whose media is gone, reporting copied vs lost files."""
+    label = "Stage Channel (dead messages)"
+    start_time = time.time()
+    PROGRESS_INTERVAL = 3.0
+    last_progress_edit = start_time
+
+    await status_message.edit_text(
+        f"🧹 **Tidying: {label}**\n\n⏱ Starting...",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("❌ Cancel", callback_data="cancel_tidy")]
+        ])
+    )
+
+    async def on_progress(stats: dict):
+        nonlocal last_progress_edit
+        now = time.time()
+        if now - last_progress_edit <= PROGRESS_INTERVAL:
+            return
+        last_progress_edit = now
+        try:
+            await status_message.edit_text(
+                f"🧹 **Tidying: {label}**\n\n"
+                f"{progress_bar(stats['scanned'], stats['total'])}\n"
+                f"📊 Checked: {stats['checked']} | Removed: {stats['removed']}\n"
+                f"⏱ Elapsed: {format_eta(now - start_time)}",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("❌ Cancel", callback_data="cancel_tidy")]
+                ])
+            )
+        except Exception:
+            pass
+
+    stats = None
+    try:
+        stats = await run_stage_tidy(client, on_progress, lambda: TIDY_CANCEL_REQUESTED)
+    except Exception as e:
+        LOGGER.exception(f"[Tidy][Stage] Error during stage tidy: {e}")
+
+    if user_id in TIDY_STATE:
+        del TIDY_STATE[user_id]
+
+    if TIDY_CANCEL_REQUESTED:
+        return
+
+    if stats is None:
+        try:
+            await status_message.edit_text("❌ **Stage tidy failed.** Check /log for details.")
+        except Exception:
+            pass
+        return
+
+    try:
+        await status_message.edit_text(
+            f"✅ **Tidy Complete!**\n\n"
+            f"🎯 **Target:** {label}\n\n"
+            f"📊 **Summary:**\n"
+            f"• Stage messages checked: {stats['checked']}\n"
+            f"• Dead messages deleted: {stats['removed']}\n"
+            f"• 🗂 Dead, already copied: {stats['stage_dead_copied']}\n"
+            f"• ⚠️ Dead, never copied (lost): {stats['stage_dead_lost']}\n"
+            f"• Errors: {stats['errors']}\n"
+            f"• Time taken: {format_eta(time.time() - start_time)}"
+        )
+    except Exception:
+        pass
+
+    LOGGER.info(
+        f"[Tidy][Stage] Completed - Checked: {stats['checked']}, Removed: {stats['removed']}, "
+        f"Copied: {stats['stage_dead_copied']}, Lost: {stats['stage_dead_lost']}"
+    )
+
+
+# -------------------------------
 # MAIN COMMAND HANDLER
 # -------------------------------
 @Client.on_message(filters.command("tidy") & filters.private & CustomFilters.owner, group=11)
@@ -555,16 +639,20 @@ async def tidy_handler(client: Client, message):
     if user_id in TIDY_STATE:
         del TIDY_STATE[user_id]
     
+    buttons = [
+        [InlineKeyboardButton("📦 Both", callback_data="tidy_target_both")],
+        [InlineKeyboardButton("🎬 Videos Only", callback_data="tidy_target_videos")],
+        [InlineKeyboardButton("📁 Unsorted Files Only", callback_data="tidy_target_unsorted")],
+    ]
+    if get_stage_channel():
+        buttons.append([InlineKeyboardButton("🗂 Stage Channel", callback_data="tidy_target_stage")])
+    buttons.append([InlineKeyboardButton("❌ Cancel", callback_data="cancel_tidy")])
+    
     await message.reply_text(
         "🧹 **Tidy Database**\n\n"
         "This will scan entries and remove those whose\n"
         "Telegram messages no longer exist.\n\n"
         "**What would you like to tidy?**",
-        reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("📦 Both", callback_data="tidy_target_both")],
-            [InlineKeyboardButton("🎬 Videos Only", callback_data="tidy_target_videos")],
-            [InlineKeyboardButton("📁 Unsorted Files Only", callback_data="tidy_target_unsorted")],
-            [InlineKeyboardButton("❌ Cancel", callback_data="cancel_tidy")]
-        ])
+        reply_markup=InlineKeyboardMarkup(buttons)
     )
 

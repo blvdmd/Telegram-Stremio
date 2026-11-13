@@ -13,6 +13,8 @@ class Telegram:
     PORT = int(getenv("PORT", "8000"))
 
     AUTH_CHANNEL = [channel.strip() for channel in (getenv("AUTH_CHANNEL") or "").split(",") if channel.strip()]
+    STAGE_CHANNEL = (getenv("STAGE_CHANNEL") or "").strip()
+    STAGE_DELETE_AFTER_COPY = getenv("STAGE_DELETE_AFTER_COPY", "false").lower() == "true"
     DATABASE = [db.strip() for db in (getenv("DATABASE") or "").split(",") if db.strip()]
 
     TMDB_API = getenv("TMDB_API", "")

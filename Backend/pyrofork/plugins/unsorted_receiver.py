@@ -30,7 +30,8 @@ from Backend.helper.unsorted_modal import (
 async def handle_unsorted_file(
     client: Client,
     message: Message,
-    error: Optional[str] = None
+    error: Optional[str] = None,
+    source_message: Optional[Message] = None
 ) -> bool:
     """
     Handle a file that should go to the unsorted collection.
@@ -43,6 +44,8 @@ async def handle_unsorted_file(
         client: Pyrogram client
         message: Message containing the file
         error: Optional error message (e.g., "Metadata lookup failed")
+        source_message: Message whose forward header holds the source info
+            (the stage message when `message` is its AUTH_CHANNEL copy)
         
     Returns:
         True if file was saved successfully
@@ -113,14 +116,15 @@ async def handle_unsorted_file(
         source_channel_username = None
         source_msg_id = None
         source_msg_link = None
+        origin = source_message or message
         
-        if message.forward_from_chat:
+        if origin.forward_from_chat:
             # File was forwarded from another channel
-            forward_chat = message.forward_from_chat
+            forward_chat = origin.forward_from_chat
             source_channel_id = str(forward_chat.id).replace("-100", "")
             source_channel_name = forward_chat.title
             source_channel_username = forward_chat.username
-            source_msg_id = message.forward_from_message_id
+            source_msg_id = origin.forward_from_message_id
             
             # Build source message link
             if source_channel_username:

@@ -267,6 +267,10 @@
                     <input type="radio" name="tidy-target" value="unsorted" class="w-4 h-4">
                     <span class="text-sm">📁 Unsorted Files Only</span>
                 </label>
+                <label id="tidy-stage-option" class="flex items-center gap-2 cursor-pointer p-2 rounded border theme-option-label" style="display: none">
+                    <input type="radio" name="tidy-target" value="stage" class="w-4 h-4">
+                    <span class="text-sm">🗂 Stage Channel (dead messages)</span>
+                </label>
             </div>
         </div>
         
@@ -895,8 +899,17 @@ async function confirmBulkDelete() {
 }
 
 // ===== Maintenance Modals =====
-function openTidyModal() {
+async function openTidyModal() {
     document.getElementById('tidy-modal').classList.remove('hidden');
+    // The stage option is only offered when STAGE_CHANNEL is configured
+    try {
+        const response = await fetch('/api/maintenance/channels');
+        const data = await response.json();
+        const hasStage = (data.channels || []).some(ch => ch.stage);
+        document.getElementById('tidy-stage-option').style.display = hasStage ? '' : 'none';
+    } catch (e) {
+        console.error('Failed to load channels:', e);
+    }
 }
 
 function closeTidyModal() {
@@ -946,7 +959,8 @@ async function startTidy() {
     const targetLabels = {
         'both': 'Videos + Unsorted Files',
         'videos': 'Videos Only',
-        'unsorted': 'Unsorted Files Only'
+        'unsorted': 'Unsorted Files Only',
+        'stage': 'Stage Channel (dead messages)'
     };
     
     closeTidyModal();
@@ -1108,6 +1122,17 @@ function formatElapsed(seconds) {
     return `${secs}s`;
 }
 
+// Rows for stage counts, rendered only when non-zero
+function stageCountRows(rows) {
+    return rows
+        .filter(([, count]) => count > 0)
+        .map(([label, count]) => `<div class="detail-row">
+                    <span class="detail-label">${label}</span>
+                    <span class="detail-value">${count.toLocaleString()}</span>
+                </div>`)
+        .join('');
+}
+
 function buildDetailsHtml(data) {
     const elapsed = formatElapsed(data.elapsed_seconds);
     
@@ -1153,6 +1178,10 @@ function buildDetailsHtml(data) {
                     <span class="detail-value">${data.checked.toLocaleString()}</span>
                 </div>
                 ${removedSection}
+                ${stageCountRows([
+                    ['🗂 Dead, already copied:', data.stage_dead_copied],
+                    ['⚠️ Dead, never copied (lost):', data.stage_dead_lost],
+                ])}
                 <div class="detail-row">
                     <span class="detail-label">⏱️ Time:</span>
                     <span class="detail-value">${elapsed}</span>
@@ -1222,6 +1251,10 @@ function buildDetailsHtml(data) {
                     <span class="detail-label">⚠️ Failed (metadata), moved to unsorted:</span>
                     <span class="detail-value">${(data.failed_metadata || 0).toLocaleString()}</span>
                 </div>
+                ${stageCountRows([
+                    ['🗂 Stage copied to AUTH:', data.stage_copied],
+                    ['❌ Stage copy failed:', data.stage_copy_failed],
+                ])}
                 <div class="detail-row">
                     <span class="detail-label">⏱️ Time:</span>
                     <span class="detail-value">${elapsed}</span>
