@@ -243,6 +243,18 @@ The main bot (`BOT_TOKEN`) must be an **admin in the stage channel** so it recei
 
 Both `/scan_files` and `/tidy` (and their web panel equivalents) can target the stage channel. The web `POST /api/maintenance/scan` endpoint scans every target (stage first) when `channels` is omitted or empty; otherwise it keeps only configured channel IDs and returns an error if none match. `POST /api/maintenance/tidy` accepts `"target": "stage"`, and `GET /api/maintenance/channels` lists the stage channel with `"stage": true`.
 
+#### Converting files already forwarded into `AUTH_CHANNEL`
+
+A one-time script re-posts existing files that were forwarded from a channel or group into every `AUTH_CHANNEL`. It works oldest message first: each file is forwarded as a copy (no forward header), every database entry is pointed at the copy, then the old forwarded message is deleted. The copies appear at the end of the channel, in their original order, and subscribers are not notified.
+
+```bash
+uv run -m Backend.scripts.convert_forwards_to_copies                    # dry run: lists what would change
+uv run -m Backend.scripts.convert_forwards_to_copies --apply --limit 5  # try a few first
+uv run -m Backend.scripts.convert_forwards_to_copies --apply            # convert everything
+```
+
+Stop the app first. With Docker: `docker compose stop`, then `docker compose run --rm telegram-stremio uv run -m Backend.scripts.convert_forwards_to_copies`. The bot needs **Post Messages** and **Delete Messages** rights in each `AUTH_CHANNEL`. To find the newest message, the script posts and immediately deletes one silent probe message per channel, even in a dry run (`--max-id` skips this when there is a single `AUTH_CHANNEL`). If a run is interrupted, run it again: it resumes without copying anything twice. `--delay` (default `3` seconds) spaces out conversions to stay under Telegram's rate limits.
+
 ### 🎬 API
 
 | Variable | Description |
