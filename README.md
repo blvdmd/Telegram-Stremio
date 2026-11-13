@@ -178,6 +178,8 @@ Below is the list of available bot commands and their usage within the Telegram 
 | **`/log`** | Sends the latest **log file** for debugging or monitoring. |
 | **`/set`** | Used for **manual uploads** by linking IMDB URLs. |
 | **`/restart`** | Restarts the bot and pulls any **latest updates** from the upstream repository. |
+| **`/scan_files`** | Scans channels for files missing from the database. When `STAGE_CHANNEL` is set, the stage channel is listed as **"&lt;title&gt; (Stage)"** and scanned first under **All Channels**; uncopied stage files are copied into `AUTH_CHANNEL` and indexed. |
+| **`/tidy`** | Removes database entries whose Telegram messages are gone. When `STAGE_CHANNEL` is set, a **🗂 Stage Channel** option deletes stage messages whose media is no longer accessible and reports how many were already copied and how many were lost. |
 
 ### `/set` Command Usage
 
@@ -227,6 +229,19 @@ All environment variables for this project are defined in the `config.env` file.
 | **`DATABASE`** | MongoDB Atlas connection URI(s). You **must provide at least two databases**, separated by commas (`,`) for load balancing and redundancy. <br>Example: <br>`mongodb+srv://user:pass@cluster0.mongodb.net/db1, mongodb+srv://user:pass@cluster1.mongodb.net/db2` |
 
 > 💡 **Tip:** Create your MongoDB Atlas cluster [here](https://www.mongodb.com/cloud/atlas).
+
+### 🗂 Stage Channel (optional)
+
+Files forwarded straight into `AUTH_CHANNEL` keep a "Forwarded from" link to the origin chat. If that chat is banned, deleted, or restricted, the files can vanish or stop playing. A stage channel avoids this: forward files into the stage channel instead, and the bot copies each one into the **first** `AUTH_CHANNEL` without a forward header (like "Forward as Copy") and indexes the copy. The origin chat is still recorded as the source for unsorted files.
+
+| Variable | Description |
+| :--- | :--- |
+| **`STAGE_CHANNEL`** | One channel ID in the same `-100…` form as `AUTH_CHANNEL`. Leave empty to disable. It must not also be listed in `AUTH_CHANNEL`, and `AUTH_CHANNEL` must not be empty; otherwise an error is logged at startup and stage features stay off. |
+| **`STAGE_DELETE_AFTER_COPY`** | When `true`, the stage message is deleted after it is copied. *Default: `false`* (the stage message is kept). |
+
+The main bot (`BOT_TOKEN`) must be an **admin in the stage channel** so it receives posts and can read them. It also needs **Delete Messages** there if you use `STAGE_DELETE_AFTER_COPY=true` or the stage tidy. The helper bot needs no rights in the stage channel.
+
+Both `/scan_files` and `/tidy` (and their web panel equivalents) can target the stage channel. The web `POST /api/maintenance/scan` endpoint scans every target (stage first) when `channels` is omitted or empty; otherwise it keeps only configured channel IDs and returns an error if none match. `POST /api/maintenance/tidy` accepts `"target": "stage"`, and `GET /api/maintenance/channels` lists the stage channel with `"stage": true`.
 
 ### 🎬 API
 
@@ -352,6 +367,9 @@ If you need to modify environment values (like `BASE_URL`, `AUTH_CHANNEL`, etc.)
    ```
 
 ⚡ Since the config file is mounted, you **don’t need to rebuild** the image — changes apply automatically on restart.
+
+> [!NOTE]
+> The runtime image has no C compiler. Self-updates (`UPSTREAM_REPO` on start, or `/restart`) still install new dependencies that ship prebuilt wheels, but if an update needs a package compiled from source, rebuild the image with `docker compose up -d --build`.
 
 
 

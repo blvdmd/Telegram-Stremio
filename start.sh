@@ -1,1 +1,1 @@
-uv run update.py && uv run -m Backend
+uv run update.py && uv sync --inexact && exec .venv/bin/python -m Backend
