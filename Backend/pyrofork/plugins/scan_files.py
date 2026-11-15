@@ -23,6 +23,7 @@ from Backend.helper.pyro import clean_filename, get_readable_file_size, remove_u
 from Backend.helper.metadata import metadata
 from Backend.helper.stage import (
     copy_to_auth,
+    get_converted_originals,
     get_copied_stage_ids,
     get_scan_targets,
     get_stage_upper_bound,
@@ -520,6 +521,7 @@ async def start_scan(client: Client, status_message: Message, user_id: int):
     
     existing_msg_ids, video_msg_ids, unsorted_msg_ids = await build_existing_msg_ids()
     LOGGER.info(f"[ScanFiles] Found {len(existing_msg_ids)} existing entries (Videos: {len(video_msg_ids)}, Unsorted: {len(unsorted_msg_ids)})")
+    existing_msg_ids |= await get_converted_originals()
     copied_stage_ids = await get_copied_stage_ids() if stage_scanned else set()
     
     if SCAN_CANCEL_REQUESTED:

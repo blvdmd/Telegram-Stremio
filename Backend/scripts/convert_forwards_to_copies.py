@@ -20,8 +20,15 @@ Usage (from the project root, main app stopped):
     uv run -m Backend.scripts.convert_forwards_to_copies                 # dry run, lists candidates
     uv run -m Backend.scripts.convert_forwards_to_copies --apply --limit 5
     uv run -m Backend.scripts.convert_forwards_to_copies --apply
+    uv run -m Backend.scripts.convert_forwards_to_copies --apply --user-delete
 
 The bot (BOT_TOKEN) must be an admin of each AUTH_CHANNEL with post and delete rights.
+
+Telegram does not let bots delete channel messages older than 48 hours, even with delete
+rights. With --user-delete, originals the bot cannot delete are deleted with your own
+Telegram account instead. The first run asks for your phone number, login code and 2FA
+password, and saves the login to convert_user.session in the current directory. That file
+is a full login to your account: delete it and end the session (Settings > Devices) when done.
 """
 
 import argparse
@@ -34,18 +41,20 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from pyrogram import Client  # noqa: E402
-from pyrogram.errors import FloodWait  # noqa: E402
+from pyrogram.enums import ChatMemberStatus  # noqa: E402
+from pyrogram.errors import FloodWait, MessageDeleteForbidden  # noqa: E402
 from pyrogram.types import MessageOriginChannel, MessageOriginChat  # noqa: E402
 
 from Backend import db  # noqa: E402
 from Backend.config import Telegram  # noqa: E402
 from Backend.helper.encrypt import decode_string, encode_string  # noqa: E402
-from Backend.helper.stage import COPIES_COLLECTION  # noqa: E402
+from Backend.helper.stage import CONVERSIONS_COLLECTION, COPIES_COLLECTION  # noqa: E402
 from Backend.helper.unsorted_collection import UnsortedCollection  # noqa: E402
 from Backend.logger import LOGGER  # noqa: E402
 
-JOURNAL_COLLECTION = "forward_conversions"
+JOURNAL_COLLECTION = CONVERSIONS_COLLECTION
 BATCH_SIZE = 200
+USER_SESSION = "convert_user"
 
 
 def raw_chat_id(chat_id) -> str:
@@ -162,7 +171,40 @@ async def message_gone(app: Client, chat_id: int, msg_id: int) -> bool:
     return not msg or msg.empty
 
 
-async def convert(app: Client, chat_id: int, msg, refs: dict, journal: dict, stats: dict):
+async def delete_original(app: Client, user, chat_id: int, msg_id: int, stats: dict) -> bool:
+    """Delete with the bot; fall back to the user account for messages older than 48 hours."""
+    try:
+        deleted = await call(app.delete_messages, chat_id, msg_id)
+    except MessageDeleteForbidden:
+        if not user:
+            LOGGER.error(
+                f"[Convert] {chat_id}/{msg_id}: Telegram won't let bots delete messages older than "
+                f"48 hours. Re-run with --user-delete to delete it with your account"
+            )
+            return False
+        deleted = await call(user.delete_messages, chat_id, msg_id)
+        if deleted:
+            stats["deleted_by_user"] += 1
+    # delete_messages returns pts_count, which can be 0 even when nothing is left to delete
+    return bool(deleted) or await message_gone(app, chat_id, msg_id)
+
+
+async def user_can_delete(user: Client, chat_id: int) -> bool:
+    try:
+        await user.get_chat(chat_id)
+    except Exception:
+        # A new session doesn't know the channel yet; listing dialogs caches it
+        async for _ in user.get_dialogs():
+            pass
+    member = await user.get_chat_member(chat_id, "me")
+    if member.status == ChatMemberStatus.OWNER:
+        return True
+    return member.status == ChatMemberStatus.ADMINISTRATOR and bool(
+        member.privileges and member.privileges.can_delete_messages
+    )
+
+
+async def convert(app: Client, user, chat_id: int, msg, refs: dict, journal: dict, stats: dict):
     conversions = db.dbs["tracking"][JOURNAL_COLLECTION]
     key = {"_id": f"{chat_id}:{msg.id}"}
     entry = journal.get(msg.id)
@@ -195,8 +237,7 @@ async def convert(app: Client, chat_id: int, msg, refs: dict, journal: dict, sta
 
     stats["db_updated"] += await repoint(chat_id, msg.id, new_id, refs)
 
-    # delete_messages returns pts_count, which can be 0 even when nothing is left to delete
-    if not await call(app.delete_messages, chat_id, msg.id) and not await message_gone(app, chat_id, msg.id):
+    if not await delete_original(app, user, chat_id, msg.id, stats):
         LOGGER.error(f"[Convert] {chat_id}/{msg.id}: copied to {new_id} but the old message was not deleted")
         stats["failed"] += 1
         return
@@ -205,8 +246,20 @@ async def convert(app: Client, chat_id: int, msg, refs: dict, journal: dict, sta
     LOGGER.info(f"[Convert] {chat_id}/{msg.id} -> {new_id} done")
 
 
-async def process_channel(app: Client, chat_id: int, refs: dict, args, budget: list) -> dict:
+async def process_channel(app: Client, user, chat_id: int, refs: dict, args, budget: list) -> dict:
     stats = defaultdict(int)
+    if user:
+        try:
+            allowed = await user_can_delete(user, chat_id)
+        except Exception as e:
+            LOGGER.error(f"[Convert] Channel {chat_id}: couldn't check your account's rights: {e}")
+            allowed = False
+        if not allowed:
+            LOGGER.error(
+                f"[Convert] Channel {chat_id}: your account is not the owner or an admin with delete rights, "
+                f"so old originals here can't be deleted"
+            )
+            user = None
     top = args.max_id or await newest_message_id(app, chat_id)
     journal = {
         doc["old_msg_id"]: doc
@@ -242,7 +295,7 @@ async def process_channel(app: Client, chat_id: int, refs: dict, args, budget: l
             budget[0] -= 1
 
             try:
-                await convert(app, chat_id, msg, refs, journal, stats)
+                await convert(app, user, chat_id, msg, refs, journal, stats)
             except Exception as e:
                 LOGGER.error(f"[Convert] {chat_id}/{msg.id}: {e}")
                 stats["failed"] += 1
@@ -259,6 +312,8 @@ async def main():
     parser.add_argument("--delay", type=float, default=3.0, help="Seconds to wait between conversions")
     parser.add_argument("--max-id", type=int, default=0,
                         help="Highest message ID to scan (skips the probe message; one channel only)")
+    parser.add_argument("--user-delete", action="store_true",
+                        help="Delete originals older than 48 hours with your own Telegram account (asks you to log in)")
     args = parser.parse_args()
 
     if not Telegram.AUTH_CHANNEL:
@@ -286,11 +341,21 @@ async def main():
         sleep_threshold=60,
     )
     await app.start()
+    user = None
     budget = [args.limit or float("inf")]
     totals = defaultdict(int)
     try:
+        if args.user_delete and args.apply:
+            # Only the delete step uses this account; copies are still posted by the bot
+            user = Client(
+                USER_SESSION, api_id=Telegram.API_ID, api_hash=Telegram.API_HASH,
+                workdir=os.getcwd(), no_updates=True,
+            )
+            await user.start()
+            me = await user.get_me()
+            LOGGER.info(f"[Convert] Old originals will be deleted as {me.first_name} (@{me.username or me.id})")
         for channel in Telegram.AUTH_CHANNEL:
-            stats = await process_channel(app, int(channel), refs, args, budget)
+            stats = await process_channel(app, user, int(channel), refs, args, budget)
             LOGGER.info(f"[Convert] Channel {channel} finished: {dict(stats)}")
             for k, v in stats.items():
                 totals[k] += v
@@ -298,6 +363,8 @@ async def main():
                 LOGGER.info("[Convert] --limit reached")
                 break
     finally:
+        if user and user.is_connected:
+            await user.stop()
         await app.stop()
         await db.disconnect()
     LOGGER.info(f"[Convert] All done: {dict(totals)}")

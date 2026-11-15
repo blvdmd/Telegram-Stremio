@@ -19,6 +19,7 @@ from Backend.logger import LOGGER
 
 
 COPIES_COLLECTION = "stage_copies"
+CONVERSIONS_COLLECTION = "forward_conversions"
 LAST_SEEN_ID = "stage_last_seen"
 COPY_ATTEMPTS = 3
 PROBE_TIMEOUT = 30
@@ -100,6 +101,18 @@ async def get_copied_stage_ids() -> Set[int]:
     async for doc in collection.find({"stage_chat_id": int(STAGE_CHANNEL)}, {"stage_msg_id": 1}):
         copied.add(int(doc["stage_msg_id"]))
     return copied
+
+
+async def get_converted_originals() -> Set[tuple]:
+    """
+    (raw chat ID, msg ID) of AUTH_CHANNEL forwards that convert_forwards_to_copies has
+    already copied. The database points at their copies, so scans must never index the
+    originals again: under REPLACE_MODE that would delete the copy.
+    """
+    originals = set()
+    async for doc in db.dbs["tracking"][CONVERSIONS_COLLECTION].find({}, {"chat_id": 1, "old_msg_id": 1}):
+        originals.add((str(doc["chat_id"]).replace("-100", ""), int(doc["old_msg_id"])))
+    return originals
 
 
 async def record_last_seen(msg_id: int):

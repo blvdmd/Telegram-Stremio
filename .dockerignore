@@ -24,6 +24,12 @@ sample_*
 *.env
 config.env
 
+# Telegram login sessions (convert_forwards_to_copies --user-delete)
+*.session
+*.session-journal
+*.session-shm
+*.session-wal
+
 # Docker files (not needed inside container)
 .dockerignore
 Dockerfile

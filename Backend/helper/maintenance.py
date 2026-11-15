@@ -794,6 +794,7 @@ async def run_scan(
         # Build existing message IDs (returns all, videos, unsorted sets)
         existing_msg_ids, video_msg_ids, unsorted_msg_ids = await build_existing_msg_ids()
         LOGGER.info(f"[Scan] Found {len(existing_msg_ids)} existing entries (Videos: {len(video_msg_ids)}, Unsorted: {len(unsorted_msg_ids)})")
+        existing_msg_ids |= await stage.get_converted_originals()
         stage_scanned = any(stage.is_stage_channel(ch) for ch in channels)
         copied_stage_ids = await stage.get_copied_stage_ids() if stage_scanned else set()
         
