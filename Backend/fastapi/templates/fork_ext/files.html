@@ -1,0 +1,571 @@
+{% extends "base.html" %}
+{% block title %}Files — TG Stremio{% endblock %}
+
+{% block content %}
+
+<style>
+/* shortcut: Tools page rules the Scan & Tidy panel needs, copied from tools.html; move to a shared stylesheet when upstream adds one */
+.tool-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1.35rem 1.5rem;
+}
+.tool-card h2 i { color: var(--primary); font-size: .95rem; }
+.tool-card h2 {
+    font-size: 1.05rem; font-weight: 600;
+    color: var(--text); margin-bottom: 1rem;
+    display: flex; align-items: center; gap: 0.5rem;
+}
+.s-label {
+    display: block; font-size: 0.72rem; font-weight: 500;
+    color: var(--text-sec); text-transform: uppercase;
+    letter-spacing: 0.1em; margin-bottom: 0.5rem;
+}
+.btn {
+    display: inline-flex; align-items: center; gap: 0.5rem;
+    padding: 0.6rem 1.25rem; border-radius: 9999px;
+    font-size: 0.88rem; font-weight: 500; cursor: pointer;
+    border: 1px solid transparent; transition: all 0.15s; white-space: nowrap;
+}
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-primary { background: var(--primary); color: var(--on-primary); }
+.btn-danger  { background: color-mix(in srgb, var(--danger) 12%, transparent); border-color: color-mix(in srgb, var(--danger) 30%, transparent); color: var(--danger); }
+.btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 25%, transparent); }
+.btn-ghost   { background: transparent; border-color: var(--border); color: var(--text); }
+.btn-ghost:hover:not(:disabled) { background: var(--card-high); }
+.btn:active:not(:disabled) { transform: scale(.97); }
+.btn-warning { background: color-mix(in srgb, var(--warn) 14%, transparent); border-color: color-mix(in srgb, var(--warn) 35%, transparent); color: var(--warn); }
+.btn-warning:hover:not(:disabled) { background: color-mix(in srgb, var(--warn) 28%, transparent); }
+.progress-track {
+    width: 100%; height: 0.4rem; border-radius: 9999px;
+    background: var(--card-high);
+    overflow: hidden;
+}
+.progress-fill {
+    height: 100%; border-radius: 9999px; background: var(--primary);
+    width: 0%; transition: width 0.4s ease;
+}
+.progress-fill.indeterminate {
+    width: 35% !important;
+    animation: indet 1.2s ease-in-out infinite;
+}
+@keyframes indet { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
+.divider { border: none; border-top: 1px solid var(--border); margin: 1.25rem 0; }
+.hint { font-size: 0.78rem; color: var(--text-sec); }
+@media (max-width: 640px) {
+    .tool-card { padding: 1.1rem 1rem; }
+}
+
+/* Files page (FILES-01..13) */
+.ff-filters { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: .75rem; }
+.ff-filters .field, .ff-bar .field { padding: .6rem 1rem; font-size: .88rem; }
+.ff-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; margin-top: 1rem; }
+.ff-bar-right { display: flex; align-items: center; gap: .5rem; }
+.ff-info { font-size: .85rem; color: var(--text-sec); }
+.ff-cols { position: relative; }
+.ff-cols > summary { list-style: none; }
+.ff-cols > summary::-webkit-details-marker { display: none; }
+.ff-menu { position: absolute; right: 0; top: calc(100% + .4rem); z-index: 20; min-width: 11rem; padding: .5rem; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--card); box-shadow: var(--shadow-strong); }
+.ff-menu label { display: flex; align-items: center; gap: .55rem; padding: .4rem .5rem; border-radius: 10px; font-size: .88rem; cursor: pointer; }
+.ff-menu label:hover { background: var(--surface-2); }
+.ff-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; padding: .7rem 1rem; border-radius: var(--radius-sm); border: 1px solid color-mix(in srgb, var(--primary) 40%, var(--border)); background: color-mix(in srgb, var(--primary) 8%, var(--card)); font-size: .88rem; }
+.ff-hint { display: flex; align-items: center; gap: .5rem; padding: .7rem .85rem; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg); font-size: .86rem; color: var(--text-sec); }
+.ff-hint a { color: var(--primary); text-decoration: underline; }
+.ff-state { display: flex; flex-direction: column; align-items: center; gap: .75rem; padding: 3rem 1rem; color: var(--text-sec); text-align: center; }
+.ff-spin { display: inline-block; width: 1.4rem; height: 1.4rem; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--primary); animation: ff-spin .8s linear infinite; }
+@keyframes ff-spin { to { transform: rotate(360deg); } }
+.ff-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.ff-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: .86rem; }
+.ff-table th { position: relative; padding: .7rem .75rem; text-align: left; background: var(--card); color: var(--text-sec); font-size: .72rem; font-weight: 500; text-transform: uppercase; letter-spacing: .08em; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.ff-table td { padding: .65rem .75rem; border-bottom: 1px solid var(--border); vertical-align: top; color: var(--text); }
+.ff-table tbody tr:last-child td { border-bottom: none; }
+.ff-table tbody tr:hover { background: var(--surface); }
+.ff-table td[data-column="size"], .ff-table td[data-column="duration"], .ff-table td[data-column="date"] { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ff-table input[type="checkbox"] { width: 1rem; height: 1rem; }
+.ff-hide-source [data-column="source"], .ff-hide-quality [data-column="quality"], .ff-hide-duration [data-column="duration"] { display: none; }
+.ff-resize { position: absolute; top: 0; right: 0; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; }
+.ff-resize:hover, .ff-resize:focus-visible { background: color-mix(in srgb, var(--primary) 30%, transparent); }
+.ff-type { color: var(--text-sec); font-size: 1rem; }
+.ff-name { font-weight: 500; overflow-wrap: anywhere; }
+.ff-caption { margin-top: .2rem; font-size: .78rem; color: var(--text-sec); overflow-wrap: anywhere; white-space: pre-line; }
+.ff-link { color: var(--primary); text-decoration: none; overflow-wrap: anywhere; }
+.ff-link:hover { text-decoration: underline; }
+.ff-q { --c: var(--text-sec); display: inline-block; padding: .1rem .55rem; border-radius: 9999px; font-size: .72rem; font-weight: 600; white-space: nowrap; color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); }
+.ff-q-4k, .ff-q-2k { --c: var(--primary); }
+.ff-q-1080p { --c: var(--info); }
+.ff-q-720p { --c: var(--ok); }
+.ff-q-flac { --c: var(--warn); }
+.ff-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
+.ff-act { display: inline-flex; align-items: center; gap: .35rem; padding: .2rem .65rem; border-radius: 9999px; border: 1px solid var(--border); background: transparent; color: var(--text-sec); font-size: .74rem; text-decoration: none; white-space: nowrap; cursor: pointer; transition: background-color .15s var(--ease), color .15s var(--ease); }
+.ff-act:hover { background: var(--card-high); color: var(--text); }
+.ff-act.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 30%, transparent); }
+.ff-pager { display: flex; align-items: center; justify-content: center; gap: .75rem; margin-top: 1rem; font-size: .88rem; color: var(--text-sec); }
+@media (max-width: 767.98px) {
+    .ff-filters { grid-template-columns: 1fr 1fr; }
+    .ff-filters #ff-search { grid-column: 1 / -1; }
+    .ff-filters .btn { grid-column: 1 / -1; justify-content: center; }
+}
+</style>
+
+<header class="page-head">
+    <div>
+        <h1 class="page-title">Files</h1>
+        <p class="page-sub">Browse unsorted files from your channels</p>
+    </div>
+</header>
+
+<div class="space-y-6">
+    <section class="tool-card">
+        <form id="ff-search-form" class="ff-filters" data-no-progress>
+            <input type="search" id="ff-search" class="field" maxlength="200" placeholder="Search by file name or caption" aria-label="Search files">
+            <select id="ff-type" class="field" aria-label="File type">
+                <option value="">All</option>
+                <option value="archive">Archives</option>
+                <option value="audio">Audio</option>
+                <option value="document">Documents</option>
+                <option value="video">Video</option>
+                <option value="other">Other</option>
+            </select>
+            <select id="ff-sort" class="field" aria-label="Sort">
+                <option value="created_on:desc">Newest first</option>
+                <option value="created_on:asc">Oldest first</option>
+                <option value="file_name:asc">Name A–Z</option>
+                <option value="file_name:desc">Name Z–A</option>
+                <option value="size_bytes:desc">Largest first</option>
+                <option value="size_bytes:asc">Smallest first</option>
+            </select>
+            <button type="submit" class="btn btn-primary"><i class="fa-solid fa-magnifying-glass"></i> Search</button>
+        </form>
+
+        <div class="ff-bar">
+            <span class="ff-info" id="ff-info" aria-live="polite"></span>
+            <div class="ff-bar-right">
+                <details class="ff-cols" id="ff-cols">
+                    <summary class="btn btn-ghost"><i class="fa-solid fa-table-columns"></i> Columns</summary>
+                    <div class="ff-menu">
+                        <label><input type="checkbox" data-column-toggle="source"> Source</label>
+                        <label><input type="checkbox" data-column-toggle="quality"> Quality</label>
+                        <label><input type="checkbox" data-column-toggle="duration"> Duration</label>
+                    </div>
+                </details>
+                <select id="ff-page-size" class="field" style="width:auto" aria-label="Files per page">
+                    <option value="25">25 / page</option>
+                    <option value="50">50 / page</option>
+                    <option value="100">100 / page</option>
+                    <option value="200">200 / page</option>
+                </select>
+            </div>
+        </div>
+    </section>
+
+    <div id="ff-bulk" class="ff-bulk hidden" aria-live="polite">
+        <span><b id="ff-bulk-count">0</b> selected</span>
+        <button type="button" class="btn btn-danger" id="ff-bulk-delete"><i class="fa-solid fa-trash"></i> Delete selected</button>
+        <button type="button" class="btn btn-ghost" id="ff-bulk-clear"><i class="fa-solid fa-xmark"></i> Clear</button>
+    </div>
+
+    <p id="ff-token-hint" class="ff-hint hidden"><i class="fa-solid fa-key"></i><a href="/admin/access">Create or renew an API token on the Tokens page</a></p>
+
+    <section>
+        <div id="ff-loading" class="ff-state" role="status"><span class="ff-spin" aria-hidden="true"></span>Loading files…</div>
+        <div id="ff-empty" class="ff-state hidden">
+            <p>No files found</p>
+            <button type="button" class="btn btn-ghost" id="ff-clear-filters"><i class="fa-solid fa-filter-circle-xmark"></i> Clear Filters</button>
+        </div>
+        <div id="ff-error" class="ff-state hidden" role="alert">
+            <p>Failed to load files</p>
+            <button type="button" class="btn btn-ghost" id="ff-retry"><i class="fa-solid fa-rotate-right"></i> Try Again</button>
+        </div>
+        <div id="ff-table-wrap" class="ff-table-wrap hidden">
+            <table class="ff-table" id="ff-table">
+                <thead>
+                    <tr>
+                        <th scope="col"><input type="checkbox" id="ff-select-page" aria-label="Select all files on this page"></th>
+                        <th scope="col"><span class="sr-only">Type</span></th>
+                        <th scope="col" data-column="filename">File name</th>
+                        <th scope="col" data-column="source">Source</th>
+                        <th scope="col" data-column="quality">Quality</th>
+                        <th scope="col" data-column="duration">Duration</th>
+                        <th scope="col" data-column="size">Size</th>
+                        <th scope="col" data-column="date">Date</th>
+                        <th scope="col">Actions</th>
+                    </tr>
+                </thead>
+                <tbody id="ff-rows"></tbody>
+            </table>
+        </div>
+        <div id="ff-pager" class="ff-pager hidden">
+            <button type="button" class="btn btn-ghost" id="ff-prev"><i class="fa-solid fa-chevron-left"></i> Prev</button>
+            <span id="ff-page-label"></span>
+            <button type="button" class="btn btn-ghost" id="ff-next">Next <i class="fa-solid fa-chevron-right"></i></button>
+        </div>
+    </section>
+
+    {% include "fork_ext/maintenance_panel.html" %}
+</div>
+
+{% include "fork_ext/quality.html" %}
+{% include "fork_ext/players.html" %}
+<script>
+/* fork_ext Files page helpers (FILES-02..04, 08, 11): pure, so tests run them under node. Only global: window.forkFiles. */
+window.forkFiles = (() => {
+    const PAGE_SIZES = [25, 50, 100, 200];
+    const SORTS = ['created_on:desc', 'created_on:asc', 'file_name:asc', 'file_name:desc', 'size_bytes:desc', 'size_bytes:asc'];
+    const TYPES = ['', 'archive', 'audio', 'document', 'video', 'other'];
+    const TOGGLEABLE = ['source', 'quality', 'duration'];
+    const COLUMNS = ['filename', 'source', 'quality', 'duration', 'size', 'date'];
+    const BULK_SYNC_MAX = 50;
+
+    function params(s) {
+        const [sort, order] = s.sort.split(':');
+        return new URLSearchParams({ page: s.page, page_size: s.pageSize, search: s.search, media_type: s.type, sort, order }).toString();
+    }
+
+    // DEF-36: the API sends naive UTC; extra fraction digits are cut for strict parsers.
+    function utcDate(value) {
+        if (typeof value !== 'string' || !value) return null;
+        let s = value.replace(/(\.\d{3})\d+/, '$1');
+        if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) s += 'Z';
+        const d = new Date(s);
+        return isNaN(d) ? null : d;
+    }
+
+    function formatDate(value) {
+        const d = utcDate(value);
+        return d ? d.toLocaleString() : '';
+    }
+
+    function read(storage, key) {
+        try { return storage.getItem(key); } catch (_) { return null; }
+    }
+
+    function object(text) {
+        try {
+            const v = JSON.parse(text);
+            return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+        } catch (_) { return {}; }
+    }
+
+    // FILES-04: a missing, invalid or unknown value falls back to its default.
+    function prefs(storage) {
+        const size = Number(read(storage, 'files_page_size'));
+        const vis = object(read(storage, 'files_column_visibility'));
+        const widths = object(read(storage, 'files_column_widths'));
+        const sort = read(storage, 'files_sort'), type = read(storage, 'files_type');
+        const width = w => typeof w === 'string' && /^\d+(?:\.\d+)?px$/.test(w) && parseFloat(w) >= 50;
+        return {
+            pageSize: PAGE_SIZES.includes(size) ? size : PAGE_SIZES[0],
+            visibility: Object.fromEntries(TOGGLEABLE.map(c => [c, typeof vis[c] === 'boolean' ? vis[c] : true])),
+            widths: Object.fromEntries(COLUMNS.filter(c => width(widths[c])).map(c => [c, widths[c]])),
+            sort: SORTS.includes(sort) ? sort : SORTS[0],
+            type: TYPES.includes(type) ? type : '',
+        };
+    }
+
+    const key = f => `${f._id}:${f.db_index}`;
+
+    // FILES-09: link to the origin post, else the channel name, else "Direct Upload".
+    function source(f) {
+        if (f.source_msg_link) return { text: f.source_channel_name || f.source_msg_link, href: f.source_msg_link };
+        return { text: f.source_channel_name || 'Direct Upload', href: null };
+    }
+
+    // DEF-35: an empty page past the end (e.g. after deleting its last row) → reload the last page.
+    function fallbackPage(data, page) {
+        return !data.files.length && page > data.total_pages ? data.total_pages : null;
+    }
+
+    // FILES-08: selection is a Map of key → file; more than 50 runs as the background job.
+    function bulkRequest(selection) {
+        const files = [...selection.values()].map(f => ({ id: f._id, db_index: f.db_index }));
+        return { url: '/api/files_unsorted/bulk-delete' + (files.length > BULK_SYNC_MAX ? '?background=true' : ''), body: { files } };
+    }
+
+    return { PAGE_SIZES, SORTS, TYPES, TOGGLEABLE, COLUMNS, params, utcDate, formatDate, prefs, key, source, fallbackPage, bulkRequest };
+})();
+</script>
+<script>
+/* Files page (FILES-01..13, DEF-34/35): API values go in via textContent, .value and .href only. */
+(() => {
+    const F = window.forkFiles;
+    const $ = id => document.getElementById(id);
+    const show = (id, on) => $(id).classList.toggle('hidden', !on);
+    const toast = (message, type) => showToast(message, type, '', 3000);
+    const detail = (data, fallback) => (data && typeof data.detail === 'string' && data.detail) || fallback;
+    const ICONS = { archive: 'fa-file-zipper', audio: 'fa-file-audio', document: 'fa-file-lines', video: 'fa-file-video', other: 'fa-file' };
+    const GONE = ' removed from the database and the Telegram channel. This can\'t be undone.';
+
+    const prefs = F.prefs(localStorage);
+    const state = { page: 1, pageSize: prefs.pageSize, search: '', type: prefs.type, sort: prefs.sort };
+    const visibility = prefs.visibility;
+    const selection = new Map();
+    const table = $('ff-table');
+    let files = [], seq = 0;
+
+    function el(tag, className, text) {
+        const e = document.createElement(tag);
+        if (className) e.className = className;
+        if (text != null) e.textContent = text;
+        return e;
+    }
+
+    function cell(column, ...children) {
+        const td = el('td');
+        if (column) td.dataset.column = column;
+        td.append(...children);
+        return td;
+    }
+
+    function action(tag, label, icon, extra) {
+        const a = el(tag, extra ? `ff-act ${extra}` : 'ff-act');
+        if (tag === 'button') a.type = 'button';
+        a.append(el('i', `fa-solid ${icon}`), label);
+        return a;
+    }
+
+    function qualityChip(q) {
+        if (!q) return '';
+        const tier = forkQuality.tier(q);
+        return el('span', `ff-q${tier ? ` ff-q-${tier.key}` : /flac/i.test(q) ? ' ff-q-flac' : ''}`, q);
+    }
+
+    function source(f) {
+        const { text, href } = F.source(f);
+        if (!href) return el('span', '', text);
+        const a = el('a', 'ff-link', text);
+        a.href = href;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        return a;
+    }
+
+    function row(f) {
+        const k = F.key(f);
+        const box = el('input');
+        box.type = 'checkbox';
+        box.dataset.key = k;
+        box.checked = selection.has(k);
+        box.setAttribute('aria-label', `Select ${f.file_name || 'file'}`);
+        box.addEventListener('change', () => { box.checked ? selection.set(k, f) : selection.delete(k); syncSelection(); });
+
+        const icon = el('i', `ff-type fa-solid ${ICONS[f.media_type] || ICONS.other}`);
+        icon.title = f.media_type || 'other';
+        const name = cell('filename', el('div', 'ff-name', f.file_name || '—'));
+        if (f.caption) name.append(el('div', 'ff-caption', f.caption));
+
+        const actions = el('div', 'ff-actions');
+        const del = action('button', 'Delete', 'fa-trash', 'danger');
+        del.addEventListener('click', () => deleteOne(f));
+        const url = f.streaming_url;
+        if (url) {
+            const dl = action('a', 'Download', 'fa-download');
+            dl.href = url;
+            dl.target = '_blank';
+            dl.rel = 'noopener';
+            const copy = action('button', 'Copy link', 'fa-link');
+            copy.addEventListener('click', () => navigator.clipboard.writeText(url)
+                .then(() => toast('Link copied', 'success'), () => toast('Copy failed', 'error')));
+            actions.append(dl, copy);
+            forkPlayers.load().then(players => players.forEach(p => {
+                const open = action('a', `Open in ${p.name}`, 'fa-circle-play');
+                open.href = forkPlayers.href(p.template, url);
+                del.before(open);
+            }));
+        }
+        actions.append(del);
+
+        const tr = el('tr');
+        tr.append(cell('', box), cell('', icon), name, cell('source', source(f)), cell('quality', qualityChip(f.quality)),
+            cell('duration', f.duration_formatted || ''), cell('size', f.size || ''), cell('date', F.formatDate(f.created_on)), cell('', actions));
+        return tr;
+    }
+
+    function view(name) {
+        show('ff-loading', name === 'loading');
+        show('ff-empty', name === 'empty');
+        show('ff-error', name === 'error');
+        show('ff-table-wrap', name === 'table');
+        show('ff-pager', name === 'table');
+    }
+
+    function syncSelection() {
+        const keys = files.map(F.key);
+        $('ff-select-page').checked = keys.length > 0 && keys.every(k => selection.has(k));
+        $('ff-rows').querySelectorAll('input[data-key]').forEach(b => { b.checked = selection.has(b.dataset.key); });
+        $('ff-bulk-count').textContent = selection.size.toLocaleString();
+        show('ff-bulk', selection.size > 0);
+    }
+
+    async function load(page = state.page, fallback = true) {
+        const id = ++seq;
+        state.page = page;
+        view('loading');
+        let data;
+        try {
+            const res = await fetch(`/api/files_unsorted?${F.params(state)}`);
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            data = await res.json();
+            if (!Array.isArray(data.files)) throw new Error('Bad response');
+        } catch (e) {
+            if (id !== seq) return;
+            console.error(e);
+            $('ff-info').textContent = '';
+            show('ff-token-hint', false);
+            view('error');
+            return;
+        }
+        if (id !== seq) return;
+        const last = fallback ? F.fallbackPage(data, page) : null;
+        if (last) return load(last, false);
+        files = data.files;
+        state.page = data.current_page;
+        $('ff-info').textContent = `${(data.total_count || 0).toLocaleString()} files · ${(data.databases_checked || []).length} databases`;
+        $('ff-page-label').textContent = `Page ${data.current_page} of ${data.total_pages}`;
+        $('ff-prev').disabled = data.current_page <= 1;
+        $('ff-next').disabled = data.current_page >= data.total_pages;
+        show('ff-token-hint', files.length > 0 && !files.some(f => f.streaming_url));
+        $('ff-rows').replaceChildren(...files.map(row));
+        view(files.length ? 'table' : 'empty');
+        syncSelection();
+    }
+
+    // Search, type and sort start again on page 1 with nothing selected.
+    function fresh() {
+        state.search = $('ff-search').value.trim();
+        selection.clear();
+        syncSelection();
+        load(1);
+    }
+
+    async function deleteOne(f) {
+        if (!confirm(`Delete "${f.file_name || 'this file'}"?\n\nIt will be${GONE}`)) return;
+        try {
+            const res = await fetch(`/api/files_unsorted/${encodeURIComponent(f._id)}?db_index=${encodeURIComponent(f.db_index)}`, { method: 'DELETE' });
+            const data = await res.json().catch(() => ({}));
+            res.ok ? toast('File deleted', 'success') : toast(detail(data, 'Delete failed'), 'error');
+        } catch (e) {
+            toast(`Delete failed: ${e.message}`, 'error');
+        }
+        selection.delete(F.key(f));
+        syncSelection();
+        load(state.page);
+    }
+
+    async function deleteSelected() {
+        const count = selection.size;
+        if (!count || !confirm(`Delete ${count.toLocaleString()} files?\n\nThey will be${GONE}`)) return;
+        const { url, body } = F.bulkRequest(selection);
+        try {
+            const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) toast(detail(data, 'Bulk delete failed'), 'error');
+            else if (url.includes('background=true')) window.forkMaint.watch();
+            else {
+                toast(`Deleted ${data.deleted} files`, 'success');
+                if (data.failed > 0) toast(`${data.failed} failed`, 'error');
+            }
+        } catch (e) {
+            toast(`Bulk delete failed: ${e.message}`, 'error');
+        }
+        selection.clear();
+        syncSelection();
+        load(state.page);
+    }
+
+    function applyVisibility() {
+        F.TOGGLEABLE.forEach(c => {
+            table.classList.toggle(`ff-hide-${c}`, !visibility[c]);
+            document.querySelector(`input[data-column-toggle="${c}"]`).checked = visibility[c];
+        });
+    }
+
+    function saveWidths() {
+        const widths = {};
+        table.querySelectorAll('th[data-column]').forEach(th => { if (th.style.width) widths[th.dataset.column] = th.style.width; });
+        localStorage.setItem('files_column_widths', JSON.stringify(widths));
+    }
+
+    // FILES-05: a drag (or arrow keys on the focused handle) resizes a column, minimum 50 px.
+    table.querySelectorAll('th[data-column]').forEach(th => {
+        const setWidth = w => { th.style.width = th.style.minWidth = `${Math.max(50, Math.round(w))}px`; };
+        if (prefs.widths[th.dataset.column]) th.style.width = th.style.minWidth = prefs.widths[th.dataset.column];
+        const handle = el('span', 'ff-resize');
+        handle.tabIndex = 0;
+        handle.setAttribute('role', 'separator');
+        handle.setAttribute('aria-orientation', 'vertical');
+        handle.setAttribute('aria-label', `Resize ${th.textContent.trim()} column`);
+        handle.addEventListener('pointerdown', e => {
+            e.preventDefault();
+            const startX = e.clientX, startW = th.offsetWidth;
+            handle.setPointerCapture(e.pointerId);
+            const move = ev => setWidth(startW + ev.clientX - startX);
+            const up = () => {
+                handle.removeEventListener('pointermove', move);
+                handle.removeEventListener('pointerup', up);
+                handle.removeEventListener('pointercancel', up);
+                saveWidths();
+            };
+            handle.addEventListener('pointermove', move);
+            handle.addEventListener('pointerup', up);
+            handle.addEventListener('pointercancel', up);
+        });
+        handle.addEventListener('keydown', e => {
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+            e.preventDefault();
+            setWidth(th.offsetWidth + (e.key === 'ArrowRight' ? 10 : -10));
+            saveWidths();
+        });
+        th.append(handle);
+    });
+
+    $('ff-type').value = state.type;
+    $('ff-sort').value = state.sort;
+    $('ff-page-size').value = String(state.pageSize);
+    applyVisibility();
+
+    $('ff-search-form').addEventListener('submit', e => { e.preventDefault(); fresh(); });
+    $('ff-type').addEventListener('change', e => {
+        state.type = e.target.value;
+        localStorage.setItem('files_type', state.type);
+        fresh();
+    });
+    $('ff-sort').addEventListener('change', e => {
+        state.sort = e.target.value;
+        localStorage.setItem('files_sort', state.sort);
+        fresh();
+    });
+    $('ff-page-size').addEventListener('change', e => {
+        state.pageSize = Number(e.target.value);
+        localStorage.setItem('files_page_size', String(state.pageSize));
+        load(1);
+    });
+    $('ff-clear-filters').addEventListener('click', () => {
+        $('ff-search').value = '';
+        $('ff-type').value = state.type = '';
+        localStorage.setItem('files_type', '');
+        fresh();
+    });
+    $('ff-retry').addEventListener('click', () => load(state.page));
+    $('ff-prev').addEventListener('click', () => load(state.page - 1));
+    $('ff-next').addEventListener('click', () => load(state.page + 1));
+    $('ff-select-page').addEventListener('change', () => {
+        const all = files.length > 0 && files.every(f => selection.has(F.key(f)));
+        files.forEach(f => (all ? selection.delete(F.key(f)) : selection.set(F.key(f), f)));
+        syncSelection();
+    });
+    $('ff-bulk-delete').addEventListener('click', deleteSelected);
+    $('ff-bulk-clear').addEventListener('click', () => { selection.clear(); syncSelection(); });
+    document.querySelectorAll('input[data-column-toggle]').forEach(box => box.addEventListener('change', () => {
+        visibility[box.dataset.columnToggle] = box.checked;
+        localStorage.setItem('files_column_visibility', JSON.stringify(visibility));
+        applyVisibility();
+    }));
+    document.addEventListener('click', e => { const d = $('ff-cols'); if (d.open && !d.contains(e.target)) d.open = false; });
+    document.addEventListener('fork-maint:done', () => load(state.page));
+
+    load(1);
+})();
+</script>
+
+{% endblock %}

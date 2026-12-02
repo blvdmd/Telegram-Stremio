@@ -887,3 +887,8 @@ async def auth_exception_handler(request: Request, exc):
             headers.update(exc.headers)
         return JSONResponse(status_code=401, content={"detail": detail}, headers=headers)
     return RedirectResponse(url="/login", status_code=302)
+
+
+#----- Fork extensions (registered last so upstream routes win any path clash)
+from Backend.fork_ext.api import register as register_fork_ext
+register_fork_ext(app)

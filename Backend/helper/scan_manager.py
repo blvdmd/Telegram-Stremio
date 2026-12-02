@@ -7,12 +7,21 @@ from typing import Any, Dict, List, Optional
 from pyrogram.errors import FloodWait, ChannelPrivate, ChatAdminRequired
 
 from Backend.logger import LOGGER
+from Backend.fork_ext.locks import db_lock
+from Backend.fork_ext.ops.slot import BUSY_MESSAGE, slot
+from Backend.fork_ext.unsorted.repo import get_unsorted_repo
+from Backend.fork_ext.scan import (
+    NEW_COUNTERS, ScanPlan, classify, count_added, fetch_batch, filter_targets, in_range, is_auth_chat, plan_window,
+    skip_known, to_unsorted,
+)
+from Backend.fork_ext.stage import (
+    check_access, copied_ids, copy_to_auth, is_stage_chat, is_stage_media, scan_targets, upper_bound,
+)
 from Backend.helper.encrypt import encode_string, decode_string
 from Backend.helper.manual_add import stamp_caption_with_id
 from Backend.helper.metadata import caption_with_links, extract_default_id, has_raw_ref, metadata
 from Backend.helper.pyro import apply_video_thumb_to_metadata, clean_filename, finalize_media_name, get_readable_file_size
 from Backend.helper.skip_channel import is_skip_channel, route_to_skip_channel
-from Backend.helper.split_files import parse_split_info
 from Backend.helper.subtitles import ingest_subtitle, is_subtitle_file
 
 SCAN_BATCH_SIZE = 200          
@@ -29,6 +38,8 @@ DBCHECK_PAGE_SIZE = 100
 
 _STATE_COLLECTION = "scan_state"
 _SCAN_DOC_ID = "scan"
+_WINDOW_MODES = ("date", "count")
+_WINDOW_INTERRUPTED = "Interrupted by a restart; date and count scans are not resumed"
 
 
 def _now() -> float:
@@ -52,7 +63,7 @@ class ScanManager:
         self._task: Optional[asyncio.Task] = None
         self._cancel = False
         self._lock = asyncio.Lock()
-        self._db_lock = asyncio.Lock()
+        self._plan: Optional[ScanPlan] = None
         self.state: Dict[str, Any] = self._blank_state()
 
     #----- ── State helpers ────────────────────────────────────────────────────────
@@ -67,18 +78,9 @@ class ScanManager:
             "current_channel_name": "",
             "current_id": 0,             
             "current_target_id": 0,      
+            "current_window_start": 0,
             "cursors": {},               
-            "counters": {
-                "total_found": 0,
-                "processed": 0,
-                "indexed": 0,
-                "skipped_dup": 0,
-                "skipped_meta": 0,
-                "skipped_nonvid": 0,
-                "subtitles_added": 0,
-                "subtitles_skipped": 0,
-                "errors": 0,
-            },
+            "counters": ScanManager._blank_counters(),
             "started_at": 0.0,
             "updated_at": 0.0,
             "finished_at": 0.0,
@@ -97,6 +99,7 @@ class ScanManager:
             "subtitles_added": 0,
             "subtitles_skipped": 0,
             "errors": 0,
+            **dict.fromkeys(NEW_COUNTERS, 0),
         }
 
     def bind_db(self, db) -> None:
@@ -115,7 +118,10 @@ class ScanManager:
             merged = self._blank_state()
             merged.update(doc)
             merged["cursors"] = {str(k): int(v) for k, v in (merged.get("cursors") or {}).items()}
-            if merged["status"] == "running":
+            merged["counters"] = {**self._blank_counters(), **(merged.get("counters") or {})}
+            if merged["status"] in ("running", "paused") and merged["mode"] in _WINDOW_MODES:
+                merged.update(status="cancelled", pending=[], error=_WINDOW_INTERRUPTED)
+            elif merged["status"] == "running":
                 merged["status"] = "paused"
             self.state = merged
             if self.state["status"] == "paused":
@@ -146,7 +152,11 @@ class ScanManager:
 
         target = int(s.get("current_target_id", 0) or 0)
         cur = int(s.get("current_id", 0) or 0)
-        progress = max(0, min(100, round(cur / target * 100))) if target > 0 else 0
+        start = int(s.get("current_window_start", 0) or 0)
+        if start > 0:
+            progress = max(0, min(100, round((cur - start) / max(1, target - start + 1) * 100)))
+        else:
+            progress = max(0, min(100, round(cur / target * 100))) if target > 0 else 0
 
         return {
             "status": s["status"],
@@ -189,58 +199,78 @@ class ScanManager:
                 return True
         return False
 
-    async def start(self, client, channels: List[str], mode: str = "scan") -> Dict[str, Any]:
+    async def start(self, client, channels: List[str], mode: str = "scan",
+                    plan: Optional[ScanPlan] = None) -> Dict[str, Any]:
+        if plan is not None and plan.mode not in _WINDOW_MODES:
+            return {"ok": False, "message": f"Unknown scan mode: {plan.mode}"}
         async with self._lock:
             if self.state["status"] == "running":
                 return {"ok": False, "message": "A scan is already running."}
+            if not slot.try_acquire("scan"):
+                return {"ok": False, "message": BUSY_MESSAGE}
 
-            channels = [str(c).strip() for c in (channels or []) if str(c).strip()]
+            try:
+                if plan is not None:
+                    mode, channels = plan.mode, plan.channels
+                channels = [str(c).strip() for c in (channels or []) if str(c).strip()]
 
-            if mode == "scan" and not channels and self.state["pending"]:
-                channels = list(self.state["pending"])
+                await check_access(client)
+                targets = scan_targets()
+                if channels:
+                    channels = filter_targets(channels, targets)
+                    if not channels:
+                        slot.release("scan")
+                        return {"ok": False, "message": "None of the requested channels are configured for scanning"}
+                elif plan is not None:
+                    channels = list(targets)
 
-            if not channels:
-                return {"ok": False, "message": "No channels selected."}
+                if mode == "scan" and not channels and self.state["pending"]:
+                    channels = filter_targets(self.state["pending"], targets)
 
-            if mode == "rescan":
-                for ch in channels:
-                    try:
-                        ch_int = int(str(ch).replace("-100", ""))
-                    except ValueError:
-                        continue
-                    try:
-                        await self._purge_channel_entries(ch_int)
-                    except Exception as e:
-                        LOGGER.error(f"[ScanManager] purge failed for {ch}: {e}")
-                    self.state["cursors"].pop(str(ch), None)
-                self.state["selected_channels"] = list(channels)
-                self.state["pending"] = list(channels)
-                self.state["counters"] = self._blank_counters()
-            else:
-                resuming = self.state["status"] in ("paused", "cancelled") and self.state["pending"]
-                if resuming:
-                    merged_pending = list(self.state["pending"])
+                if not channels:
+                    slot.release("scan")
+                    return {"ok": False, "message": "No channels selected."}
+
+                if mode == "rescan":
                     for ch in channels:
-                        if ch not in merged_pending:
-                            merged_pending.append(ch)
-                    self.state["pending"] = merged_pending
-                    self.state["selected_channels"] = list(
-                        dict.fromkeys(self.state["selected_channels"] + channels)
-                    )
-                else:
+                        try:
+                            ch_int = int(str(ch).replace("-100", ""))
+                        except ValueError:
+                            continue
+                        try:
+                            await self._purge_channel_entries(ch_int)
+                        except Exception as e:
+                            LOGGER.error(f"[ScanManager] purge failed for {ch}: {e}")
+                        self.state["cursors"].pop(str(ch), None)
                     self.state["selected_channels"] = list(channels)
                     self.state["pending"] = list(channels)
                     self.state["counters"] = self._blank_counters()
+                else:
+                    # A window scan replaces any paused queue (user decision); cursors are kept.
+                    resuming = plan is None and self.state["status"] in ("paused", "cancelled") and self.state["pending"]
+                    if resuming:
+                        self.state["pending"] = filter_targets(self.state["pending"] + channels, targets)
+                        self.state["selected_channels"] = filter_targets(self.state["selected_channels"] + channels, targets)
+                    else:
+                        self.state["selected_channels"] = list(channels)
+                        self.state["pending"] = list(channels)
+                        self.state["counters"] = self._blank_counters()
 
-            self.state["mode"] = mode
-            self.state["status"] = "running"
-            self.state["error"] = None
-            self.state["finished_at"] = 0.0
-            self.state["started_at"] = _now()
-            self._cancel = False
-            await self._persist()
+                self.state["mode"] = mode
+                self.state["status"] = "running"
+                self.state["error"] = None
+                self.state["finished_at"] = 0.0
+                self.state["started_at"] = _now()
+                self.state["current_window_start"] = 0
+                self._plan = plan
+                self._cancel = False
+                await self._persist()
 
-            self._task = asyncio.create_task(self._run(client))
+                self._task = asyncio.create_task(self._run(client))
+            except BaseException:
+                slot.release("scan")
+                raise
+            self._task.add_done_callback(lambda _: slot.release("scan"))
             return {"ok": True, "message": f"{'Rescan' if mode == 'rescan' else 'Scan'} started.",
                     "status": self.get_status()}
 
@@ -248,12 +278,27 @@ class ScanManager:
         if self.state["status"] != "running":
             return {"ok": False, "message": "No scan is currently running."}
         self._cancel = True
+        if self._plan is not None:
+            return {"ok": True, "message": "Stop requested — the scan will stop after the current batch."}
         return {"ok": True, "message": "Stop requested — the scan will pause after the current batch."}
 
     async def _run(self, client) -> None:
+        plan = self._plan
         try:
             while self.state["pending"] and not self._cancel:
+                remaining = None
+                if plan is not None and plan.mode == "count" and plan.limit is not None:
+                    # The limit is global: messages checked in earlier channels count against it.
+                    remaining = plan.limit - self.state["counters"]["processed"]
+                    if remaining <= 0:
+                        self.state["pending"] = []
+                        break
                 ch = self.state["pending"][0]
+                if ch not in scan_targets():
+                    LOGGER.warning(f"[ScanManager] {ch} is no longer configured for scanning; skipping")
+                    self.state["pending"].pop(0)
+                    await self._persist()
+                    continue
                 try:
                     ch_id = int(ch)
                 except ValueError:
@@ -262,7 +307,7 @@ class ScanManager:
                     await self._persist()
                     continue
 
-                completed = await self._scan_channel(client, ch_id, ch)
+                completed = await self._scan_channel(client, ch_id, ch, remaining)
                 if self._cancel:
                     break
                 if completed:
@@ -272,7 +317,11 @@ class ScanManager:
 
             if self._cancel:
                 self.state["status"] = "cancelled"
-                LOGGER.info("[ScanManager] Scan cancelled by user (resumable).")
+                if plan is not None:
+                    self.state["pending"] = []
+                    LOGGER.info(f"[ScanManager] {plan.mode.capitalize()} scan cancelled by user.")
+                else:
+                    LOGGER.info("[ScanManager] Scan cancelled by user (resumable).")
             else:
                 self.state["status"] = "completed"
                 self.state["current_channel"] = None
@@ -297,8 +346,10 @@ class ScanManager:
             LOGGER.error(f"[ScanManager] Unexpected error: {e}")
             await self._persist()
 
-    async def _scan_channel(self, client, chat_id: int, ch_key: str) -> bool:
+    async def _scan_channel(self, client, chat_id: int, ch_key: str, remaining: Optional[int] = None) -> bool:
         s = self.state
+        plan = self._plan
+        stage = is_stage_chat(chat_id)
 
         try:
             chat = await client.get_chat(chat_id)
@@ -308,14 +359,45 @@ class ScanManager:
         except Exception as e:
             s["current_channel_name"] = str(chat_id)
             LOGGER.warning(f"[ScanManager] Could not resolve channel name for {chat_id}: {e}")
+        if stage:
+            s["current_channel_name"] += " (Stage)"
 
         s["current_channel"] = ch_key
 
         last_id = await self._probe_last_message_id(client, chat_id)
+        if stage and (last_id is None or last_id < 1):
+            try:
+                last_id = await upper_bound(await copied_ids())
+            except Exception as e:
+                LOGGER.warning(f"[ScanManager] Stage upper bound unavailable for {chat_id}: {e}")
         use_probe = last_id is not None and last_id >= 1
+        cursors = s["cursors"]
+        if plan is not None:
+            if not use_probe:
+                LOGGER.warning(f"[ScanManager] No top message id for {s['current_channel_name']} ({chat_id}); "
+                               f"skipping it in the {plan.mode} scan")
+                s["counters"]["errors"] += 1
+                return True
+            try:
+                window = await plan_window(client, chat_id, last_id, plan, remaining, lambda: self._cancel)
+            except (ChannelPrivate, ChatAdminRequired):
+                raise
+            except Exception as e:
+                LOGGER.error(f"[ScanManager] Window search failed for {chat_id}: {e}")
+                s["counters"]["errors"] += 1
+                return True
+            if self._cancel:
+                return False
+            if window is None:
+                LOGGER.info(f"[ScanManager] No messages in the {plan.mode} window for {s['current_channel_name']}")
+                return True
+            lo, last_id = window
+            # Window scans never touch the resumable per-channel cursors.
+            cursors = {str(ch_key): lo}
+            s["current_window_start"] = s["current_id"] = lo
         s["current_target_id"] = last_id if use_probe else 0
 
-        current = int(s["cursors"].get(str(ch_key), 1) or 1)
+        current = int(cursors.get(str(ch_key), 1) or 1)
         LOGGER.info(
             f"[ScanManager] Scanning {s['current_channel_name']} ({chat_id}) from id {current}"
             + (f" up to {last_id} (probe)" if use_probe else " (heuristic mode — probe unavailable)")
@@ -340,57 +422,56 @@ class ScanManager:
                 break
 
             try:
-                messages = await client.get_messages(chat_id, batch_ids)
-            except FloodWait as e:
-                LOGGER.info(f"[ScanManager] FloodWait {e.value}s — sleeping…")
-                await asyncio.sleep(e.value)
-                try:
-                    messages = await client.get_messages(chat_id, batch_ids)
-                except Exception as ex:
-                    LOGGER.error(f"[ScanManager] Retry failed at {current}: {ex}")
-                    s["counters"]["errors"] += 1
-                    current = upper
-                    empty_streak += 1
-                    s["cursors"][str(ch_key)] = current
-                    s["current_id"] = current
-                    continue
+                messages = await fetch_batch(client, chat_id, batch_ids, lambda: self._cancel)
             except Exception as e:
                 LOGGER.error(f"[ScanManager] Batch fetch error at {current}: {e}")
                 s["counters"]["errors"] += 1
                 current = upper
                 empty_streak += 1
-                s["cursors"][str(ch_key)] = current
+                cursors[str(ch_key)] = current
                 s["current_id"] = current
                 continue
 
             if not isinstance(messages, list):
                 messages = [messages]
 
-            to_process = [m for m in messages if m is not None and not m.empty]
+            to_process = [m for m in messages if m is not None and not m.empty and (plan is None or in_range(plan, m))]
             batch_had_content = bool(to_process)
 
             if to_process:
                 s["counters"]["total_found"] += len(to_process)
                 sem = asyncio.Semaphore(SCAN_PROCESS_CONCURRENCY)
+                inserts: list = []
 
                 async def _worker(msg):
                     async with sem:
                         if self._cancel:
                             return
-                        await self._process_message(client, msg, chat_id)
+                        await self._process_message(client, msg, chat_id, inserts)
                         s["counters"]["processed"] += 1
 
-                await asyncio.gather(*(_worker(m) for m in to_process))
+                if stage:
+                    # One at a time in id order, so copies keep stage order.
+                    for msg in sorted(to_process, key=lambda m: m.id):
+                        if self._cancel:
+                            break
+                        await self._process_stage_message(client, msg, inserts)
+                        s["counters"]["processed"] += 1
+                else:
+                    await asyncio.gather(*(_worker(m) for m in to_process))
+                # Applied in message order (even when cancelled) so REPLACE_MODE keeps the newest file.
+                for _, insert in sorted(inserts, key=lambda item: item[0]):
+                    await insert()
 
             if self._cancel:
-                s["cursors"][str(ch_key)] = current
+                cursors[str(ch_key)] = current
                 s["current_id"] = current
                 await self._persist()
                 return False
 
             empty_streak = 0 if batch_had_content else empty_streak + 1
             current = upper
-            s["cursors"][str(ch_key)] = current
+            cursors[str(ch_key)] = current
             s["current_id"] = current
 
             batch_count += 1
@@ -429,7 +510,18 @@ class ScanManager:
             )
         return last_id
 
-    async def _process_message(self, client, message, chat_id: int) -> None:
+    async def _process_stage_message(self, client, msg, inserts: list) -> None:
+        counters = self.state["counters"]
+        if not is_stage_media(msg):
+            counters["skipped_nonvid"] += 1
+            counters["skipped_no_file"] += 1
+            return
+        copy = await copy_to_auth(client, msg, counters)
+        if copy:
+            await self._process_message(client, copy, copy.chat.id, inserts, source_message=msg)
+
+    async def _process_message(self, client, message, chat_id: int, inserts: Optional[list] = None,
+                               source_message=None) -> None:
         s = self.state
         db = self._db
 
@@ -447,19 +539,23 @@ class ScanManager:
                 s["counters"]["subtitles_skipped"] += 1
             return
 
-        is_video = bool(message.video)
-        is_supported = is_video
-        if message.document and not is_video:
-            mime = getattr(message.document, "mime_type", "") or ""
-            if mime.startswith("video/"):
-                is_supported = True
-            else:
-                candidate = message.caption or message.document.file_name or ""
-                if parse_split_info(candidate):
-                    is_supported = True
-
-        if not is_supported:
+        kind = classify(message)
+        auth = is_auth_chat(chat_id)
+        if kind in ("zip", "none"):
             s["counters"]["skipped_nonvid"] += 1
+            if kind == "none" and auth:
+                s["counters"]["skipped_no_file"] += 1
+            return
+
+        channel_int = int(str(chat_id).replace("-100", ""))
+        if await skip_known(self, s["counters"], channel_int, message.id):
+            return
+
+        if kind == "other":
+            if auth:
+                await to_unsorted(client, s["counters"], message, source_message=source_message or message)
+            else:
+                s["counters"]["skipped_nonvid"] += 1
             return
 
         file = message.video or message.document
@@ -467,15 +563,8 @@ class ScanManager:
         msg_id = message.id
         raw_size = file.file_size
         size = get_readable_file_size(file.file_size)
-        channel_int = int(str(chat_id).replace("-100", ""))
 
-        try:
-            if await self._stream_id_exists(channel_int, msg_id):
-                s["counters"]["skipped_dup"] += 1
-                return
-        except Exception as e:
-            LOGGER.warning(f"[ScanManager] Dup-check error msg {msg_id}: {e}")
-
+        error = "Metadata lookup failed"
         try:
             metadata_info = await metadata(
                 clean_filename(title), channel_int, msg_id,
@@ -483,53 +572,72 @@ class ScanManager:
             )
         except Exception as e:
             LOGGER.warning(f"[ScanManager] Metadata exception for msg {msg_id}: {e}")
-            metadata_info = None
+            metadata_info, error = None, f"Metadata error: {type(e).__name__}"
 
         if metadata_info is None:
             s["counters"]["skipped_meta"] += 1
+            target = None
             try:
-                await route_to_skip_channel(client, message)
+                target = await route_to_skip_channel(client, message)
             except Exception as e:
                 LOGGER.warning(f"[ScanManager] Skip-channel route failed for msg {msg_id}: {e}")
+            if auth:
+                s["counters"]["failed_metadata"] += 1
+                await to_unsorted(client, s["counters"], target or message, error=error, source_message=source_message or message)
             return
 
         title_clean = finalize_media_name(title, bool(metadata_info.get('group_key')))
         encoded = metadata_info.get("encoded_string") or await encode_string({"chat_id": channel_int, "msg_id": msg_id})
         await apply_video_thumb_to_metadata(metadata_info, message, encoded, client)
 
-        insert_status: dict = {}
-        try:
-            async with self._db_lock:
-                updated_id = await db.insert_media(
-                    metadata_info,
-                    channel=channel_int,
-                    msg_id=msg_id,
-                    size=size,
-                    name=title_clean,
-                    raw_size=raw_size,
-                    status=insert_status,
-                )
-            if updated_id:
-                if insert_status.get("duplicate_skipped"):
-                    s["counters"]["skipped_dup"] += 1
+        async def _insert() -> None:
+            insert_status: dict = {}
+            try:
+                async with db_lock:
+                    updated_id = await db.insert_media(
+                        metadata_info,
+                        channel=channel_int,
+                        msg_id=msg_id,
+                        size=size,
+                        name=title_clean,
+                        raw_size=raw_size,
+                        status=insert_status,
+                        posted_at=message.date,
+                    )
+                if updated_id:
+                    if insert_status.get("duplicate_skipped"):
+                        s["counters"]["skipped_dup"] += 1
+                    else:
+                        s["counters"]["indexed"] += 1
+                        count_added(s["counters"], metadata_info.get("media_type"))
+                        if has_raw_ref(message.caption):
+                            await stamp_caption_with_id(message, metadata_info)
                 else:
-                    s["counters"]["indexed"] += 1
-                    if has_raw_ref(message.caption):
-                        await stamp_caption_with_id(message, metadata_info)
-            else:
-                s["counters"]["skipped_meta"] += 1
-        except Exception as e:
-            LOGGER.error(f"[ScanManager] DB insert error msg {msg_id}: {e}")
-            s["counters"]["errors"] += 1
+                    s["counters"]["skipped_meta"] += 1
+            except Exception as e:
+                LOGGER.error(f"[ScanManager] DB insert error msg {msg_id}: {e}")
+                s["counters"]["errors"] += 1
+
+        if inserts is None:
+            await _insert()
+        else:
+            inserts.append((msg_id, _insert))
 
     #----- ── Purge (rescan helper) ────────────────────────────────────────────────
     async def _purge_channel_entries(self, channel_int: int) -> int:
+        async with db_lock:
+            return await self._purge_channel_entries_locked(channel_int)
+
+    async def _purge_channel_entries_locked(self, channel_int: int) -> int:
         db = self._db
         purged = 0
         try:
             await db.dbs["tracking"]["subtitles"].delete_many({"chat_id": channel_int})
         except Exception as e:
             LOGGER.warning(f"[ScanManager] subtitle purge failed for {channel_int}: {e}")
+        # Failed-metadata unsorted entries would otherwise be "known" and never retried by the rescan.
+        failed = await get_unsorted_repo().remove_failed(channel_int)
+        LOGGER.info(f"[ScanManager] Removed {failed} failed unsorted entr{'y' if failed == 1 else 'ies'} for {channel_int}")
         for i in range(1, db.current_db_index + 1):
             storage = db.dbs.get(f"storage_{i}")
             if storage is None:
@@ -635,11 +743,18 @@ class DbCheckManager:
         async with self._lock:
             if self.state["status"] == "running":
                 return {"ok": False, "message": "A DB check is already running."}
-            self.state = self._blank_state()
-            self.state["status"] = "running"
-            self.state["started_at"] = _now()
-            self._cancel = False
-            self._task = asyncio.create_task(self._run(client))
+            if not slot.try_acquire("dbcheck"):
+                return {"ok": False, "message": BUSY_MESSAGE}
+            try:
+                self.state = self._blank_state()
+                self.state["status"] = "running"
+                self.state["started_at"] = _now()
+                self._cancel = False
+                self._task = asyncio.create_task(self._run(client))
+            except BaseException:
+                slot.release("dbcheck")
+                raise
+            self._task.add_done_callback(lambda _: slot.release("dbcheck"))
             return {"ok": True, "message": "DB check started.", "status": self.get_status()}
 
     async def cancel(self) -> Dict[str, Any]:
@@ -788,11 +903,13 @@ class DbCheckManager:
         purged = 0
         for x in range(0, len(stream_ids), DBCHECK_CONCURRENCY):
             batch = stream_ids[x:x + DBCHECK_CONCURRENCY]
-            results = await asyncio.gather(
-                *[db.delete_media_by_stream_id(h) for h in batch],
-                return_exceptions=True,
-            )
-            purged += sum(1 for r in results if r is True)
+            # Each delete replaces the whole title doc, so overlapping deletes would lose updates (DEF-19).
+            async with db_lock:
+                for h in batch:
+                    try:
+                        purged += await db.delete_media_by_stream_id(h) is True
+                    except Exception as e:
+                        LOGGER.warning(f"[DbCheck] Purge of {h} failed: {e}")
 
         #----- Drop purged ids from the in-memory dead list
         purged_set = set(stream_ids)
@@ -966,23 +1083,31 @@ class DuplicateManager:
         async with self._lock:
             if self.state.get("purge_status") == "running":
                 return {"ok": False, "message": "A cleanup is already running."}
+            if not slot.try_acquire("duplicate_purge"):
+                return {"ok": False, "message": BUSY_MESSAGE, "purged": 0}
 
-            ids: List[str] = []
-            if delete_all:
-                for g in self.state.get("groups", []):
-                    ids.extend(e["id"] for e in g.get("entries", [])[:-1])
-            elif stream_ids:
-                ids = list(stream_ids)
-            ids = [h for h in ids if h]
-            if not ids:
-                return {"ok": False, "message": "No duplicates selected to remove.", "purged": 0}
+            try:
+                ids: List[str] = []
+                if delete_all:
+                    for g in self.state.get("groups", []):
+                        ids.extend(e["id"] for e in g.get("entries", [])[:-1])
+                elif stream_ids:
+                    ids = list(stream_ids)
+                ids = [h for h in ids if h]
+                if not ids:
+                    slot.release("duplicate_purge")
+                    return {"ok": False, "message": "No duplicates selected to remove.", "purged": 0}
 
-            self.state["purge_status"] = "running"
-            self.state["purge_total"] = len(ids)
-            self.state["purge_done"] = 0
-            self.state["purge_started_at"] = _now()
-            self.state["purge_finished_at"] = 0.0
-            self._purge_task = asyncio.create_task(self._run_purge(ids))
+                self.state["purge_status"] = "running"
+                self.state["purge_total"] = len(ids)
+                self.state["purge_done"] = 0
+                self.state["purge_started_at"] = _now()
+                self.state["purge_finished_at"] = 0.0
+                self._purge_task = asyncio.create_task(self._run_purge(ids))
+            except BaseException:
+                slot.release("duplicate_purge")
+                raise
+            self._purge_task.add_done_callback(lambda _: slot.release("duplicate_purge"))
             return {"ok": True, "message": f"Removing {len(ids)} duplicate(s)…",
                     "total": len(ids), "status": self.get_status()}
 

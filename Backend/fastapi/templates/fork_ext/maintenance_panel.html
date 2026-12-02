@@ -1,0 +1,406 @@
+    <!-- ══ Scan & Tidy (fork_ext, MUI-01..03) ══════════════════════════ -->
+    <style>
+        .fmp-input {
+            width: 100%; background: color-mix(in srgb, var(--bg) 60%, transparent);
+            border: 1px solid var(--border); border-radius: 0.9rem;
+            padding: 0.6rem 0.9rem; color: var(--text); outline: none;
+        }
+        .fmp-radios { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; }
+        .fmp-radios label { display: inline-flex; align-items: center; gap: 0.45rem; font-size: 0.88rem; cursor: pointer; }
+        .fmp-radios input { accent-color: var(--primary); }
+        .fmp-row { display: flex; justify-content: space-between; gap: 0.75rem; font-size: 0.85rem; padding: 0.15rem 0; }
+        .fmp-row.fmp-sub { padding-left: 1.25rem; color: var(--text-sec); }
+        .fmp-row .v { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; word-break: break-word; }
+        .fmp-spin {
+            display: inline-block; width: 1rem; height: 1rem; border-radius: 50%;
+            border: 2px solid var(--border); border-top-color: var(--primary);
+            animation: fmp-spin 0.8s linear infinite;
+        }
+        @keyframes fmp-spin { to { transform: rotate(360deg); } }
+        </style>
+        
+            <div class="tool-card" id="fmp-card">
+                <h2 style="margin-bottom:0"><i class="fa-solid fa-broom"></i> Scan &amp; Tidy</h2>
+                <p class="hint mt-3 mb-4">
+                    Scan a date range or the newest messages, or remove entries whose Telegram message is gone. One operation runs at a time.
+                </p>
+        
+                <label class="s-label">What to tidy?</label>
+                <div class="fmp-radios">
+                    <label><input type="radio" name="fmp-tidy-target" value="both" checked> 📦 Both (Videos + Unsorted Files)</label>
+                    <label><input type="radio" name="fmp-tidy-target" value="videos"> 🎬 Videos Only (Movies + TV)</label>
+                    <label><input type="radio" name="fmp-tidy-target" value="unsorted"> 📁 Unsorted Files Only</label>
+                    <label id="fmp-tidy-stage" class="hidden"><input type="radio" name="fmp-tidy-target" value="stage"> 🗂 Stage Channel (dead messages)</label>
+                </div>
+                <button class="btn btn-primary mt-3" type="button" id="fmp-tidy-start"><i class="fa-solid fa-broom"></i> Start Tidy</button>
+        
+                <hr class="divider">
+        
+                <label class="s-label" for="fmp-scan-channel">Channel</label>
+                <select id="fmp-scan-channel" class="fmp-input"><option value="">All Channels</option></select>
+        
+                <label class="s-label mt-3">Scan mode</label>
+                <div class="fmp-radios">
+                    <label><input type="radio" name="fmp-scan-mode" value="date" checked> Date Range</label>
+                    <label><input type="radio" name="fmp-scan-mode" value="count"> Message Count</label>
+                </div>
+        
+                <div id="fmp-date-opts" class="mt-3">
+                    <select id="fmp-date-preset" class="fmp-input" aria-label="Time period">
+                        <option value="24h">Last 24 Hours</option>
+                        <option value="7d" selected>Last 7 Days</option>
+                        <option value="30d">Last 30 Days</option>
+                        <option value="90d">Last 90 Days</option>
+                        <option value="all">All Time</option>
+                        <option value="custom">Custom Date Range...</option>
+                    </select>
+                    <div id="fmp-custom-dates" class="hidden grid grid-cols-2 gap-3 mt-3">
+                        <div>
+                            <label class="s-label" for="fmp-start-date">Start date</label>
+                            <input type="date" id="fmp-start-date" class="fmp-input">
+                        </div>
+                        <div>
+                            <label class="s-label" for="fmp-end-date">End date (optional)</label>
+                            <input type="date" id="fmp-end-date" class="fmp-input">
+                        </div>
+                    </div>
+                </div>
+        
+                <div id="fmp-count-opts" class="hidden mt-3">
+                    <select id="fmp-count" class="fmp-input" aria-label="Number of messages">
+                        <option value="100">100 messages</option>
+                        <option value="500" selected>500 messages</option>
+                        <option value="1000">1000 messages</option>
+                        <option value="custom">Custom...</option>
+                    </select>
+                    <input type="number" id="fmp-count-custom" class="fmp-input hidden mt-2" min="1" max="10000" step="1" placeholder="1–10000" aria-label="Custom message count">
+                    <p class="hint mt-2 hidden" id="fmp-count-error" style="color:var(--danger)" role="alert"></p>
+                </div>
+        
+                <button class="btn btn-primary mt-3" type="button" id="fmp-scan-start"><i class="fa-solid fa-magnifying-glass"></i> Start Scan</button>
+                <p class="hint mt-3 hidden" id="fmp-start-error" style="color:var(--danger)" role="alert"></p>
+        
+                <div id="fmp-progress" class="hidden" aria-live="polite">
+                    <hr class="divider">
+                    <div class="flex items-center gap-3 mb-3">
+                        <span id="fmp-icon" aria-hidden="true"></span>
+                        <div class="text-sm font-semibold" id="fmp-title"></div>
+                    </div>
+                    <div class="progress-track mb-3"><div class="progress-fill" id="fmp-bar"></div></div>
+                    <div id="fmp-rows"></div>
+                    <p class="hint mt-3 hidden" id="fmp-msg"></p>
+                    <div class="flex items-center gap-2 mt-3">
+                        <button class="btn btn-danger" type="button" id="fmp-cancel"><i class="fa-solid fa-stop"></i> <span id="fmp-cancel-label">Cancel</span></button>
+                        <button class="btn btn-ghost hidden" type="button" id="fmp-close"><i class="fa-solid fa-xmark"></i> Close</button>
+                    </div>
+                </div>
+            </div>
+        
+        <script>
+        /* Scan & Tidy panel: all dynamic text goes in via textContent. Only global: window.forkMaint. */
+        (function () {
+            const TERMINAL = ['completed', 'cancelled', 'error'];
+            const TIDY_LABELS = { both: 'Videos + Unsorted Files', videos: 'Videos Only', unsorted: 'Unsorted Files Only', stage: 'Stage Channel (dead messages)' };
+            const DONE = { tidy: 'Tidy', scan: 'Scan', bulk_delete: 'Bulk Delete' };
+            const GONE = 'ℹ️ Progress is no longer available.';
+            const PAUSED = '⏸ Scan paused; resume it from the Channel Scanner on the Tools page.';
+            const $ = id => document.getElementById(id);
+            let es = null, retry = null, graceUntil = 0, lastRunning = null;
+        
+            const show = (id, on) => $(id).classList.toggle('hidden', !on);
+            const n = v => (v || 0).toLocaleString();
+        
+            function setBusy(busy) {
+                $('fmp-tidy-start').disabled = busy;
+                $('fmp-scan-start').disabled = busy;
+            }
+        
+            function message(text, isError) {
+                const el = $('fmp-msg');
+                el.textContent = text;
+                el.style.color = isError ? 'var(--danger)' : '';
+                show('fmp-msg', !!text);
+            }
+        
+            function elapsed(seconds) {
+                const s = Math.floor(seconds || 0), m = Math.floor(s / 60);
+                return m ? `${m}m ${s % 60}s` : `${s}s`;
+            }
+        
+            function stop() {
+                if (es) { es.close(); es = null; }
+                clearTimeout(retry);
+                retry = null;
+            }
+        
+            // DEF-37: every open starts from a blank progress view.
+            function open(title) {
+                stop();
+                lastRunning = null;
+                const icon = $('fmp-icon');
+                icon.className = 'fmp-spin';
+                icon.textContent = '';
+                $('fmp-title').textContent = title;
+                const bar = $('fmp-bar');
+                bar.style.width = '0%';
+                bar.classList.add('indeterminate');
+                $('fmp-rows').replaceChildren();
+                message('');
+                $('fmp-cancel').disabled = false;
+                $('fmp-cancel-label').textContent = 'Cancel';
+                show('fmp-cancel', true);
+                show('fmp-close', false);
+                show('fmp-progress', true);
+                setBusy(true);
+            }
+        
+            function closable() {
+                $('fmp-bar').classList.remove('indeterminate');
+                show('fmp-cancel', false);
+                show('fmp-close', true);
+                setBusy(false);
+            }
+        
+            function end(text) {
+                stop();
+                const icon = $('fmp-icon');
+                icon.className = '';
+                icon.textContent = '';
+                message(text);
+                closable();
+            }
+        
+            function connect() {
+                stop();
+                const src = es = new EventSource('/api/maintenance/status/stream');
+                src.onmessage = e => {
+                    let s;
+                    try { s = JSON.parse(e.data); } catch (_) { return; }
+                    onStatus(s);
+                };
+                // CLOSED means EventSource gave up (e.g. a 401); a reconnecting stream is left alone.
+                src.onerror = () => { if (es === src && src.readyState === EventSource.CLOSED) end(GONE); };
+            }
+        
+            function onStatus(s) {
+                if (s.status === 'idle') {
+                    stop();
+                    // DEF-39: a start may not be visible yet, so retry briefly before giving up.
+                    if (!lastRunning && Date.now() < graceUntil) { retry = setTimeout(connect, 1000); return; }
+                    const paused = lastRunning && lastRunning.operation_type === 'scan' && !lastRunning.mode_label;
+                    end(paused ? PAUSED : GONE);
+                    return;
+                }
+                if (s.status === 'running') lastRunning = s;
+                render(s);
+                if (TERMINAL.includes(s.status)) finish(s);
+            }
+        
+            function render(s) {
+                const kind = s.operation_type, done = TERMINAL.includes(s.status), total = s.total_items || 0;
+                $('fmp-title').textContent = kind === 'tidy' ? `Tidy Database (${s.mode_label || ''})`
+                    : kind === 'bulk_delete' ? 'Bulk Delete' : 'Scan for Files';
+        
+                const bar = $('fmp-bar');
+                let pct = done ? 100 : total > 0 ? Math.round(100 * (s.processed_items || 0) / total) : 0;
+                if (!done && kind === 'scan') pct = Math.min(95, pct);
+                bar.classList.toggle('indeterminate', !done && total <= 0);
+                bar.style.width = Math.min(100, pct) + '%';
+        
+                const rows = [];
+                const row = (label, value, sub) => rows.push([label, value, sub]);
+                if (kind === 'tidy') {
+                    row('🔄 Step', s.current_step || '—');
+                    row('🎯 Target', s.mode_label || '—');
+                    row('📊 Items scanned', `${n(s.processed_items)} / ${n(total)}`);
+                    row('🔍 Entries checked', n(s.checked));
+                    row('🗑️ Entries removed', n(s.removed));
+                    if (s.tidy_target === 'both') {
+                        row('├─ 🎬 Videos', n(s.videos_removed), true);
+                        row('└─ 📁 Unsorted', n(s.unsorted_removed), true);
+                    }
+                    if (s.stage_dead_copied > 0) row('🗂 Dead, already copied', n(s.stage_dead_copied));
+                    if (s.stage_dead_lost > 0) row('⚠️ Dead, never copied (lost)', n(s.stage_dead_lost));
+                } else if (kind === 'bulk_delete') {
+                    row('🗑️ Files', `${n(s.processed_items)} / ${n(total)}`);
+                    row('✅ Deleted', n(s.removed));
+                    row('❌ Failed', n(s.errors));
+                } else {
+                    row('📡 Channel', s.channel_name || '—');
+                    row('📅 Mode', s.mode_label || 'Full scan');
+                    row('📊 Messages checked', n(s.checked));
+                    row('📁 New files added', n((s.movies_added || 0) + (s.tv_added || 0) + (s.unsorted_added || 0)));
+                    row('├─ 🎬 Movies', n(s.movies_added), true);
+                    row('├─ 📺 TV episodes', n(s.tv_added), true);
+                    row('└─ 📁 Unsorted', n(s.unsorted_added), true);
+                    row('⏭️ Already processed', n(s.already_processed));
+                    row('├─ 🎬 Videos', n(s.already_processed_videos), true);
+                    row('└─ 📁 Unsorted', n(s.already_processed_unsorted), true);
+                    row('🚫 Skipped (no media or file)', n(s.skipped_no_file));
+                    row('⚠️ Failed metadata, moved to unsorted', n(s.failed_metadata));
+                    if (s.stage_copied > 0) row('🗂 Stage copied', n(s.stage_copied));
+                    if (s.stage_copy_failed > 0) row('❌ Stage copy failed', n(s.stage_copy_failed));
+                }
+                row('⏱️ Time', elapsed(s.elapsed_seconds));
+                $('fmp-rows').replaceChildren(...rows.map(([label, value, sub]) => {
+                    const el = document.createElement('div');
+                    el.className = sub ? 'fmp-row fmp-sub' : 'fmp-row';
+                    const l = document.createElement('span');
+                    l.textContent = label;
+                    const v = document.createElement('span');
+                    v.className = 'v';
+                    v.textContent = value;
+                    el.append(l, v);
+                    return el;
+                }));
+                setBusy(s.status === 'running');
+            }
+        
+            function finish(s) {
+                stop();
+                const icon = $('fmp-icon');
+                icon.className = '';
+                icon.textContent = s.status === 'completed' ? '✅' : s.status === 'cancelled' ? '⚠️' : '❌';
+                $('fmp-title').textContent = s.status === 'completed' ? `${DONE[s.operation_type] || 'Operation'} Complete!`
+                    : s.status === 'cancelled' ? 'Operation Cancelled' : 'Error';
+                if (s.status === 'error') message(s.error_message || '', true);
+                closable();
+                document.dispatchEvent(new CustomEvent('fork-maint:done', { detail: s }));
+            }
+        
+            function watch(title) {
+                graceUntil = Date.now() + 10000;
+                open(title || 'Operation in Progress');
+                connect();
+            }
+        
+            function startError(text) {
+                const el = $('fmp-start-error');
+                el.textContent = text;
+                show('fmp-start-error', true);
+                setBusy(false);
+            }
+        
+            async function start(kind, url, body, title) {
+                show('fmp-start-error', false);
+                setBusy(true);
+                let data;
+                try {
+                    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+                    data = await res.json();
+                } catch (e) {
+                    startError(`Failed to start ${kind}: ${e.message}`);
+                    return;
+                }
+                if (!data.success) {
+                    startError(data.error || (typeof data.detail === 'string' && data.detail) || `Failed to start ${kind}`);
+                    return;
+                }
+                watch(title);
+            }
+        
+            function startTidy() {
+                const target = (document.querySelector('input[name="fmp-tidy-target"]:checked') || {}).value || 'both';
+                start('tidy', '/api/maintenance/tidy', { target }, `Tidy Database (${TIDY_LABELS[target]})`);
+            }
+        
+            function countError(text) {
+                $('fmp-count-error').textContent = text;
+                show('fmp-count-error', !!text);
+            }
+        
+            function startScan() {
+                const channel = $('fmp-scan-channel').value;
+                const mode = document.querySelector('input[name="fmp-scan-mode"]:checked').value;
+                const body = { channels: channel ? [channel] : null, mode };
+                if (mode === 'date') {
+                    body.date_preset = $('fmp-date-preset').value;
+                    if (body.date_preset === 'custom') {
+                        body.start_date = $('fmp-start-date').value;
+                        const endDate = $('fmp-end-date').value;
+                        // YYYY-MM-DD strings compare in date order.
+                        if (endDate && body.start_date && endDate < body.start_date) {
+                            startError('End date must be on or after the start date.');
+                            return;
+                        }
+                        if (endDate) body.end_date = endDate;
+                    }
+                } else {
+                    const pick = $('fmp-count').value;
+                    const raw = pick === 'custom' ? $('fmp-count-custom').value.trim() : pick;
+                    const limit = /^\d+$/.test(raw) ? Number(raw) : NaN;
+                    if (!(limit >= 1 && limit <= 10000)) { countError('Enter a whole number from 1 to 10000.'); return; }
+                    countError('');
+                    body.limit = limit;
+                }
+                start('scan', '/api/maintenance/scan', body, 'Scan for Files');
+            }
+        
+            async function cancel() {
+                $('fmp-cancel').disabled = true;
+                $('fmp-cancel-label').textContent = 'Cancelling...';
+                let error = '';
+                try {
+                    const data = await (await fetch('/api/maintenance/cancel', { method: 'POST' })).json();
+                    if (!data.success) error = data.error || 'Cancel failed';
+                } catch (e) {
+                    error = 'Cancel failed: ' + e.message;
+                }
+                if (error) {
+                    $('fmp-cancel').disabled = false;
+                    $('fmp-cancel-label').textContent = 'Cancel';
+                    showToast(error, 'error', 'Scan & Tidy');
+                }
+            }
+        
+            function close() {
+                stop();
+                show('fmp-progress', false);
+                setBusy(false);
+            }
+        
+            async function loadChannels() {
+                try {
+                    const data = await (await fetch('/api/maintenance/channels')).json();
+                    const channels = data.channels || [];
+                    const sel = $('fmp-scan-channel');
+                    for (const ch of channels) sel.add(new Option(ch.name, ch.id));
+                    show('fmp-tidy-stage', channels.some(ch => ch.stage));
+                } catch (e) { console.error(e); }
+            }
+        
+            // DEF-38: one load-time check; a running operation is reattached.
+            async function restore() {
+                try {
+                    const s = await (await fetch('/api/maintenance/status')).json();
+                    if (s.status !== 'running') return;
+                    open('');
+                    lastRunning = s;
+                    render(s);
+                    connect();
+                } catch (e) { console.error(e); }
+            }
+        
+            document.querySelectorAll('input[name="fmp-scan-mode"]').forEach(r => r.addEventListener('change', () => {
+                const date = r.value === 'date';
+                show('fmp-date-opts', date);
+                show('fmp-count-opts', !date);
+            }));
+            $('fmp-date-preset').addEventListener('change', e => show('fmp-custom-dates', e.target.value === 'custom'));
+            $('fmp-count').addEventListener('change', e => {
+                show('fmp-count-custom', e.target.value === 'custom');
+                countError('');
+                if (e.target.value === 'custom') $('fmp-count-custom').focus();
+            });
+            $('fmp-count-custom').addEventListener('input', () => countError(''));
+            $('fmp-tidy-start').addEventListener('click', startTidy);
+            $('fmp-scan-start').addEventListener('click', startScan);
+            $('fmp-cancel').addEventListener('click', cancel);
+            $('fmp-close').addEventListener('click', close);
+        
+            window.forkMaint = { watch: () => watch() };
+            loadChannels();
+            restore();
+        })();
+        </script>
+        

@@ -8,6 +8,9 @@ from pyrogram.types import Message
 
 import Backend
 from Backend import db
+from Backend.fork_ext.locks import db_lock
+from Backend.fork_ext.unsorted.ingest import handle_unsorted_file
+from Backend.fork_ext.unsorted.repo import get_unsorted_repo
 from Backend.helper.announcer import announce_new_media
 from Backend.helper.auto_catalog import start_single_media_catalog_sync
 from Backend.helper.encrypt import encode_string
@@ -23,7 +26,6 @@ from Backend.helper.task_manager import delete_message
 from Backend.logger import LOGGER
 
 file_queue = Queue()
-db_lock = Lock()
 manual_session_lock = Lock()
 
 
@@ -67,10 +69,10 @@ def _finalize_title(title: str, metadata_info: dict) -> str:
 #----- Serialize DB inserts from the queue and trigger catalog sync
 async def process_file():
     while True:
-        metadata_info, channel, msg_id, size, raw_size, title, stamp = await file_queue.get()
+        metadata_info, channel, msg_id, size, raw_size, title, stamp, posted_at = await file_queue.get()
         insert_status: dict = {}
         async with db_lock:
-            updated_id = await db.insert_media(metadata_info, channel=channel, msg_id=msg_id, size=size, raw_size=raw_size, name=title, status=insert_status)
+            updated_id = await db.insert_media(metadata_info, channel=channel, msg_id=msg_id, size=size, raw_size=raw_size, name=title, status=insert_status, posted_at=posted_at)
             if updated_id:
                 LOGGER.info(f"{metadata_info['media_type']} updated with ID: {updated_id}")
             else:
@@ -191,6 +193,7 @@ async def _handle_personal_session(client: Client, message: Message) -> None:
             updated_id = await db.insert_media(
                 metadata_info, channel=p_channel, msg_id=p_msg,
                 size=resolved["size"], name=name, raw_size=int(resolved.get("raw_size") or 0),
+                posted_at=message.date,
             )
 
         if updated_id:
@@ -203,13 +206,22 @@ async def _handle_personal_session(client: Client, message: Message) -> None:
 
 
 #----- Ingest new channel media into the queue after building metadata
-@Client.on_message(filters.channel & (filters.document | filters.video))
+@Client.on_message(filters.channel & (filters.document | filters.video | filters.audio))
 async def file_receive_handler(client: Client, message: Message):
+    if message.outgoing:
+        return
+    await ingest_message(client, message)
+
+
+#----- Handler body; also called directly for messages the bot posted itself (stage copies)
+async def ingest_message(client: Client, message: Message, source_message: Message = None):
     if is_skip_channel(message):
         return
 
     session = Backend.MANUAL_SESSION
     is_manual = _is_manual_channel(message.chat.id)
+    if is_manual and message.audio:
+        return
 
     #----- Manual channel + personal session: add straight onto the personal title
     if is_manual and session and session.get("kind") == "personal":
@@ -235,15 +247,28 @@ async def file_receive_handler(client: Client, message: Message):
             return
 
         if not _is_supported_media(message):
-            await message.reply_text("> Not supported")
+            if is_manual:
+                await message.reply_text("> Not supported")
+            else:
+                await handle_unsorted_file(client, message, source_message=source_message)
             return
 
         _, title, msg_id, raw_size, size, channel = _extract_fields(message)
 
-        metadata_info = await metadata(clean_filename(title), int(channel), msg_id, override_id=override_id or extract_default_id(caption_with_links(message)), season_hint=season_hint)
+        error = "Metadata lookup failed"
+        try:
+            metadata_info = await metadata(clean_filename(title), int(channel), msg_id, override_id=override_id or extract_default_id(caption_with_links(message)), season_hint=season_hint)
+        except FloodWait:
+            raise
+        except Exception as e:
+            if is_manual:
+                raise
+            metadata_info, error = None, f"Metadata error: {type(e).__name__}"
         if metadata_info is None:
-            LOGGER.warning(f"Metadata failed for file: {title} (ID: {msg_id})")
-            await route_to_skip_channel(client, message)
+            LOGGER.warning(f"Metadata failed for file: {title} (ID: {msg_id}): {error}")
+            target = await route_to_skip_channel(client, message)
+            if not is_manual:
+                await handle_unsorted_file(client, target or message, error=error, source_message=source_message or message)
             return
 
         title = _finalize_title(title, metadata_info)
@@ -251,7 +276,7 @@ async def file_receive_handler(client: Client, message: Message):
         await apply_video_thumb_to_metadata(metadata_info, message, encoded, client)
 
         stamp = message if is_real_session or has_raw_ref(message.caption) else None
-        await file_queue.put((metadata_info, int(channel), msg_id, size, raw_size, title, stamp))
+        await file_queue.put((metadata_info, int(channel), msg_id, size, raw_size, title, stamp, message.date))
     except FloodWait as e:
         LOGGER.info(f"Sleeping for {str(e.value)}s")
         await asleep(e.value)
@@ -303,7 +328,7 @@ async def file_edited_handler(client: Client, message: Message):
         title = _finalize_title(title, metadata_info)
         encoded = metadata_info.get("encoded_string") or await encode_string({"chat_id": int(channel), "msg_id": msg_id})
         await apply_video_thumb_to_metadata(metadata_info, message, encoded, client)
-        await file_queue.put((metadata_info, int(channel), msg_id, size, raw_size, title, message))
+        await file_queue.put((metadata_info, int(channel), msg_id, size, raw_size, title, message, message.date))
     except Exception as e:
         LOGGER.error(f"Error handling edited generic file {message.id}: {e}")
 
@@ -320,6 +345,8 @@ async def file_deleted_handler(client: Client, messages: list[Message]):
             channel = str(message.chat.id).replace("-100", "")
             msg_id = message.id
             try:
+                if await get_unsorted_repo().remove_by_message(int(channel), msg_id):
+                    LOGGER.info(f"Automatically purged deleted unsorted file {msg_id} from database.")
                 if await db.remove_media_part(int(channel), msg_id):
                     LOGGER.info(f"Automatically purged deleted message {msg_id} from database.")
                 if await remove_subtitle(int(channel), msg_id):

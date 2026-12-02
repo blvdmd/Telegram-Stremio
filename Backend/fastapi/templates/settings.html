@@ -994,6 +994,8 @@ document.addEventListener('DOMContentLoaded', sessLoadStatus);
         </label>
     </div>
 
+    {% include "fork_ext/settings_cards.html" %}
+
     <!-- ── Proxy ───────────────────────────────────────────────────────── -->
     <div class="settings-card">
         <h2><i class="fa-solid fa-network-wired"></i> Proxy Settings</h2>
@@ -1767,6 +1769,7 @@ async function saveSettings() {
         announcement_channel:          (function(){const el=document.getElementById('announcement_channel');return el.dataset.id||extractChannelId(el.value.trim());})(),
         skip_channel:                  (function(){const el=document.getElementById('skip_channel');return el.dataset.id||extractChannelId(el.value.trim());})(),
         delete_on_metadata_fail:       document.getElementById('delete_on_metadata_fail').checked,
+        ...forkSettingsPayload(),
     };
     const dsEl = document.getElementById('default_streaming');
     if (dsEl) payload.default_streaming = dsEl.checked ? 'userbot' : 'bots';
@@ -1793,6 +1796,7 @@ async function saveSettings() {
             // picks up server-computed bits the form can't know on its
             // own (e.g. each database's live connection-status dot).
             await refreshSettingsFromServer();
+            await forkSettingsRefresh();
         } else {
             showToast(data.detail || 'Save failed', 'error', 'Error');
         }

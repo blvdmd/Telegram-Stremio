@@ -1,0 +1,32 @@
+<script>
+    /* fork_ext external players (PLAY-07, FILES-06); shared by the Media and Files pages. */
+    window.forkPlayers = (() => {
+        let enabled = null;
+    
+        function load() {
+            if (!enabled) {
+                enabled = Promise.resolve()
+                    .then(() => fetch('/api/external-players', { credentials: 'same-origin' }))
+                    .then(r => (r.ok ? r.json() : null))
+                    .then(d => (Array.isArray(d && d.players) ? d.players.filter(p => p && p.enabled) : []))
+                    .catch(() => []);
+            }
+            return enabled;
+        }
+    
+        function b64url(text) {
+            let bin = '';
+            new TextEncoder().encode(text).forEach(b => { bin += String.fromCharCode(b); });
+            return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        }
+    
+        // One pass with a callback, so `$` in a URL is never read as a replacement pattern.
+        function href(template, url) {
+            return template.replace(/\{(url|url_enc|url_b64)\}/g, (_, key) =>
+                key === 'url' ? url : key === 'url_enc' ? encodeURIComponent(url) : b64url(url));
+        }
+    
+        return { load, href };
+    })();
+    </script>
+    

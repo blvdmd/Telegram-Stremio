@@ -19,6 +19,9 @@ class QualityDetail(BaseModel):
     size: str
     group_key: Optional[str] = None
     parts: Optional[List[QualityPart]] = None
+    size_bytes: Optional[int] = None
+    created_on: Optional[str] = None
+    updated_on: Optional[str] = None
 
 
 class Episode(BaseModel):

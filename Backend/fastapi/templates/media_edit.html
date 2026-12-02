@@ -1175,7 +1175,7 @@
         const token = getCopylinkToken();
 
         if (!token) {
-            showErrorMessage('No API token found. Please create an API token on the Dashboard page first.');
+            showErrorMessage('Create or renew an API token on the Tokens page.');
             return;
         }
 
@@ -2048,4 +2048,5 @@
         if (!isNaN(d)) el.textContent = d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
     });
 </script>
+{% include "fork_ext/media_edit.html" %}
 {% endblock %}

@@ -2,6 +2,7 @@ import asyncio
 
 from pyrogram.errors import FloodWait
 
+from Backend.fork_ext.ops.slot import slot
 from Backend.helper.encrypt import decode_string
 from Backend.helper.pyro import is_media
 from Backend.logger import LOGGER
@@ -29,6 +30,8 @@ class DeadLinkChecker:
         await asyncio.sleep(120)
 
         while self.is_running:
+            # Defer while a Telegram operation runs; never take the slot, so the long run blocks nobody.
+            await slot.wait_free()
             try:
                 LOGGER.info("Starting Dead Link Checker scan...")
                 await self._scan_all_media()

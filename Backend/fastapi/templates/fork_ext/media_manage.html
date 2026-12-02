@@ -1,0 +1,52 @@
+{% include "fork_ext/quality.html" %}
+<style>
+    /* fork_ext card quality badges (PLAY-02) */
+    .fq-wrap { position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 12px); display: flex; flex-direction: column; align-items: flex-start; gap: 4px; transition: opacity .2s var(--ease); }
+    .fq-chips { display: flex; flex-wrap: wrap; gap: 3px; }
+    .fq-badge { display: flex; flex-direction: column; align-items: center; min-width: 36px; padding: 3px 7px; border-radius: 4px; line-height: 1; color: #fff; font-family: 'Arial Black', 'Helvetica Neue', Arial, sans-serif; background: rgba(0,0,0,.72); }
+    .fq-badge b { font-size: 13px; font-weight: 900; letter-spacing: -.4px; }
+    .fq-badge small { font-size: 6px; font-weight: 700; letter-spacing: .8px; margin-top: 1px; }
+    .fq-badge.fq-4k { background: linear-gradient(160deg, #0a0a0a, #2d2d2d 50%, #0a0a0a); border: 1.5px solid #ffd700; box-shadow: 0 2px 10px rgba(255,215,0,.45); }
+    .fq-badge.fq-4k b, .fq-badge.fq-4k small { color: #ffd700; }
+    .fq-badge.fq-2k { background: linear-gradient(135deg, #0891b2, #22d3ee); }
+    .fq-badge.fq-1080p { background: linear-gradient(135deg, #2563eb, #60a5fa); }
+    .fq-badge.fq-720p { background: linear-gradient(135deg, #16a34a, #4ade80); }
+    .fq-badge.fq-480p { background: linear-gradient(135deg, #4b5563, #9ca3af); }
+    .q-chip.fq-c-4k { color: #ffd700; }
+    .q-chip.fq-c-2k { color: #67e8f9; }
+    .q-chip.fq-c-1080p { color: #93c5fd; }
+    .q-chip.fq-c-720p { color: #86efac; }
+    .fq-hover { position: absolute; left: 0; right: 0; bottom: 0; padding: 28px 8px 8px; display: grid; gap: 2px; font-size: .68rem; color: #fff; background: linear-gradient(to top, rgba(0,0,0,.9), rgba(0,0,0,.7) 70%, transparent); opacity: 0; transform: translateY(8px); transition: opacity .25s var(--ease), transform .25s var(--ease); pointer-events: none; }
+    .fq-row { display: flex; justify-content: space-between; gap: 6px; }
+    .fq-row span:last-child { font-weight: 600; font-variant-numeric: tabular-nums; }
+    .m-poster:hover .fq-hover, .m-poster:focus-visible .fq-hover { opacity: 1; transform: none; }
+    .m-poster:hover .fq-wrap, .m-poster:focus-visible .fq-wrap { opacity: 0; }
+</style>
+<script>
+/* fork_ext card quality badges (PLAY-02, DEF-30): replaces upstream's mediaBadges, which createMediaCard calls at render time. */
+(() => {
+    const TIERS = [['4k', '4K Ultra HD'], ['2k', '2K QHD'], ['1080p', '1080p Full HD'], ['720p', '720p HD'], ['480p', '480p SD']];
+
+    window.mediaBadges = function (item) {
+        const qs = collectQualities(item);
+        if (!qs.length) return '';
+        const counts = { other: 0 };
+        const tiers = {};
+        for (const q of qs) {
+            const t = forkQuality.tier(q.quality);
+            if (!t) { counts.other++; continue; }
+            tiers[t.key] = t;
+            counts[t.key] = (counts[t.key] || 0) + 1;
+        }
+        const present = TIERS.filter(([key]) => counts[key]);
+        const best = present.length ? tiers[present[0][0]] : null;
+        const badge = best ? `<span class="fq-badge fq-${best.key}"><b>${best.main}</b><small>${best.sub}</small></span>` : '';
+        const chips = present.map(([key]) => `<span class="q-chip fq-c-${key}">${tiers[key].main}: ${counts[key]}</span>`).join('');
+        const isSplit = qs.some(q => q.group_key || (q.parts && q.parts.length));
+        const puzzle = isSplit ? '<span class="q-chip" title="Split file"><i class="fa-solid fa-puzzle-piece"></i></span>' : '';
+        const rows = [...present, ['other', 'Other']].filter(([key]) => counts[key])
+            .map(([key, label]) => `<div class="fq-row"><span>${label}</span><span>${counts[key]}</span></div>`).join('');
+        return `<div class="fq-wrap">${badge}${chips || puzzle ? `<div class="fq-chips">${chips}${puzzle}</div>` : ''}</div><div class="fq-hover">${rows}</div>`;
+    };
+})();
+</script>

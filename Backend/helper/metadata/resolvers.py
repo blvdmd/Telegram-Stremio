@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from Backend.fork_ext import metadata as fork_metadata  # module import: fork_ext.metadata imports this package, a name import is circular
 from Backend.helper.metadata.common import split_default_id, title_similarity, CINEMETA_THRESHOLD
 from Backend.helper.metadata.providers import cinemeta, kitsu, tmdb, tvdb
 from Backend.logger import LOGGER
@@ -34,7 +35,10 @@ async def resolve_movie(
     if imdb_id and explicit_imdb:
         try:
             detail = await cinemeta.cached_detail(imdb_id, "movie")
-            if detail:
+            if detail and fork_metadata.is_placeholder(detail):
+                LOGGER.info(f"[MOVIE] Cinemeta placeholder for {imdb_id} ('{detail.get('title')}') -> TMDB")
+                tmdb_id = await fork_metadata.tmdb_id_for_imdb(imdb_id, "movie") or tmdb_id
+            elif detail:
                 return cinemeta.build_movie_payload(detail, imdb_id, title, quality, encoded_string)
         except Exception as e:
             LOGGER.warning(f"Cinemeta explicit movie fetch failed [{imdb_id}]: {e}")
@@ -95,8 +99,15 @@ async def resolve_series(
     if imdb_id and explicit_imdb:
         try:
             detail = await cinemeta.cached_detail(imdb_id, "tvSeries")
-            ep = await cinemeta.cached_season(imdb_id, season, episode)
-            if detail:
+            if detail and fork_metadata.is_placeholder(detail):
+                LOGGER.info(f"[SERIES] Cinemeta placeholder for {imdb_id} ('{detail.get('title')}') -> TMDB")
+                tmdb_id = await fork_metadata.tmdb_id_for_imdb(imdb_id, "tv") or tmdb_id
+                tv = await tmdb.details("tv", tmdb_id) if tmdb_id else None
+                if tv:
+                    ep = await tmdb.episode_details(tmdb_id, season, episode)
+                    return tmdb.build_tv_payload(tv, ep, season, episode, quality, encoded_string)
+            elif detail:
+                ep = await cinemeta.cached_season(imdb_id, season, episode)
                 return cinemeta.build_tv_payload(
                     detail, ep or {}, imdb_id, title, season, episode, quality, encoded_string
                 )

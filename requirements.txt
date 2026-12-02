@@ -3,6 +3,7 @@ fastapi
 guessit
 httpx
 motor
+orjson
 parse-torrent-title
 pyrofork
 rapidfuzz

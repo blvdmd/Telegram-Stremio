@@ -55,6 +55,8 @@ from Backend.helper.metadata import (
 from Backend.helper.passwords import hash_password, verify_password
 from Backend.helper.pyro import get_readable_file_size, get_readable_time
 from Backend.helper.scan_manager import dbcheck_manager, duplicate_manager, scan_manager
+from Backend.fork_ext.stage import check_access, is_stage_chat, scan_targets
+from Backend.fork_ext.stage.settings import clean_payload as clean_fork_settings
 from Backend.helper.session_auth import (
     disconnect_session,
     get_session_status,
@@ -1353,6 +1355,7 @@ async def manual_add_media_api(payload: dict) -> dict:
         updated_id = await db.insert_media(
             metadata_info, channel=p_channel, msg_id=p_msg,
             size=part["size"], name=name, raw_size=int(part.get("raw_size") or 0),
+            posted_at=part.get("date"),
         )
         if not updated_id:
             raise HTTPException(status_code=500, detail="Failed to add media (validation error).")
@@ -1936,11 +1939,13 @@ async def update_settings_api(payload: dict) -> dict:
             payload["skip_channel"], "skip channel"
         )
 
+    stage_id = clean_fork_settings(payload, _validate_channel_id)
+
     #----- The same channel id may not appear in more than one channel field.
     #----- Only AUTH ∩ ANIME is allowed, because an anime channel is an auth channel
     #----- that's flagged as anime (the receiver only indexes files from auth channels).
     _channel_fields = ("auth_channels", "manual_channels", "global_search_channels",
-                       "anime_channels", "announcement_channel", "skip_channel")
+                       "anime_channels", "announcement_channel", "skip_channel", "stage_channel")
     if any(field in payload for field in _channel_fields):
         current = SettingsManager.current()
 
@@ -1956,6 +1961,7 @@ async def update_settings_api(payload: dict) -> dict:
             "ANIME": _norm_ids(payload.get("anime_channels", list(current.anime_channels))),
             "ANNOUNCEMENT": _norm_ids(payload.get("announcement_channel", current.announcement_channel)),
             "SKIP": _norm_ids(payload.get("skip_channel", current.skip_channel)),
+            "STAGE": _norm_ids(stage_id),
         }
 
         allowed_overlap = frozenset({"AUTH", "ANIME"})
@@ -2009,10 +2015,12 @@ def _scan_client():
     return None
 
 
-#----- Configured AUTH channels with friendly names for the picker
+#----- Scan targets (stage first, then AUTH channels) with friendly names for the picker
 async def get_tools_channels_api() -> dict:
-    channels = list(SettingsManager.current().auth_channels)
     client = _scan_client()
+    if client is not None:
+        await check_access(client)
+    channels = scan_targets()
 
     async def _resolve(ch):
         name = str(ch)
@@ -2022,6 +2030,8 @@ async def get_tools_channels_api() -> dict:
                 name = getattr(chat, "title", None) or getattr(chat, "first_name", None) or str(ch)
         except Exception as e:
             LOGGER.warning(f"[Tools] Could not resolve channel {ch}: {e}")
+        if is_stage_chat(ch):
+            return {"id": str(ch), "name": f"{name} (Stage)", "stage": True}
         return {"id": str(ch), "name": name}
 
     return {"status": "success", "data": await asyncio.gather(*(_resolve(ch) for ch in channels))}

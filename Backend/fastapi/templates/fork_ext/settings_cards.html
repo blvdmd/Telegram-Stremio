@@ -1,0 +1,136 @@
+    <!-- ── Stage Channel (fork_ext, STG-01) ────────────────────────────── -->
+    <div class="settings-card" id="fork-stage-card">
+        <h2><i class="fa-solid fa-masks-theater"></i> Stage Channel</h2>
+        <p style="font-size:0.78rem;color:var(--text-sec);margin-bottom:0.75rem">
+            <i class="fa-solid fa-circle-info"></i>
+            Forward files here; the bot copies each one without the forward header into an auth channel and indexes the copy.
+            Channel ID only in <code>-100xxxxxxxxxx</code> format; the bot must be an <strong>admin</strong> there.
+        </p>
+        <label class="s-label" for="stage_channel">STAGE CHANNEL</label>
+        <input type="text" id="stage_channel" class="s-input" placeholder="-100xxxxxxxxxx (leave empty to turn stage off)">
+        <p id="stage_channel_title" style="font-size:0.78rem;color:var(--text-sec);margin-top:0.35rem" hidden></p>
+        <p id="stage_channel_lock" style="font-size:0.78rem;color:var(--text-sec);margin-top:0.35rem" hidden>
+            <i class="fa-solid fa-lock"></i> Set by STAGE_CHANNEL in config.env; remove it there to edit here
+        </p>
+
+        <label class="toggle-wrap" style="margin-top:1.25rem">
+            <input type="checkbox" class="toggle-input" id="stage_delete_after_copy">
+            <span class="toggle-track"></span>
+            <span class="toggle-label">
+                <strong>Delete stage post after copy</strong>
+                <span style="color:var(--text-sec);font-size:0.8rem;display:block">
+                    Remove each stage post once its copy is recorded.
+                </span>
+            </span>
+        </label>
+        <p id="stage_delete_after_copy_lock" style="font-size:0.78rem;color:var(--text-sec);margin-top:0.35rem" hidden>
+            <i class="fa-solid fa-lock"></i> Set by STAGE_DELETE_AFTER_COPY in config.env; remove it there to edit here
+        </p>
+
+        <label class="s-label" for="stage_target_channel" style="margin-top:1.25rem">TARGET AUTH CHANNEL</label>
+        <select id="stage_target_channel" class="s-input">
+            <option value="">First AUTH channel (default)</option>
+        </select>
+
+        <p id="stage_status_line" style="font-size:0.85rem;margin-top:1rem;color:var(--text-sec)"></p>
+    </div>
+
+    <!-- ── External players (fork_ext, PLAY-07) ─────────────────────────── -->
+    <div class="settings-card" id="fork-players-card">
+        <h2><i class="fa-solid fa-circle-play"></i> External Players</h2>
+        <p style="font-size:0.78rem;color:var(--text-sec);margin-bottom:0.75rem">
+            <i class="fa-solid fa-circle-info"></i>
+            Choose which "Open in" player buttons appear next to file links.
+        </p>
+        <div id="external_players_list" style="display:grid;gap:0.75rem"></div>
+    </div>
+
+<script>
+/* fork_ext cards: filled with textContent / .value only, so nothing needs escaping. */
+const forkCards = { stage: null, players: null };
+
+function forkSettingsPayload() {
+    const p = {};
+    if (forkCards.stage) {
+        const ch = document.getElementById('stage_channel');
+        const del = document.getElementById('stage_delete_after_copy');
+        if (!ch.disabled) p.stage_channel = ch.value.trim();
+        if (!del.disabled) p.stage_delete_after_copy = del.checked;
+        // An unchanged target is omitted, so dropping it from AUTH in the same save falls back instead of failing.
+        const target = document.getElementById('stage_target_channel').value;
+        if (target !== forkCards.stage.target) p.stage_target_channel = target;
+    }
+    if (forkCards.players) {
+        p.external_players = [...document.querySelectorAll('#external_players_list input:checked')].map(el => el.value);
+    }
+    return p;
+}
+
+function forkFillStage(s) {
+    const ch = document.getElementById('stage_channel');
+    ch.value = s.channel;
+    ch.disabled = s.locked.channel;
+    document.getElementById('stage_channel_lock').hidden = !s.locked.channel;
+    const title = document.getElementById('stage_channel_title');
+    title.textContent = s.title && s.title !== s.channel ? s.title : '';
+    title.hidden = !title.textContent;
+
+    const del = document.getElementById('stage_delete_after_copy');
+    del.checked = s.delete_after_copy;
+    del.disabled = s.locked.delete_after_copy;
+    document.getElementById('stage_delete_after_copy_lock').hidden = !s.locked.delete_after_copy;
+
+    const sel = document.getElementById('stage_target_channel');
+    sel.length = 1;
+    for (const a of s.auth) sel.add(new Option(a.title === a.id ? a.id : `${a.title} (${a.id})`, a.id));
+    // A stored target that is no longer an AUTH channel falls back to the default, as the server does.
+    const stored = s.auth.find(a => a.id === s.target);
+    sel.value = stored ? s.target : '';
+
+    const target = stored || s.auth[0];
+    const line = document.getElementById('stage_status_line');
+    line.textContent = s.enabled
+        ? `Stage is on: copying into ${target ? target.title : ''}`
+        : `Stage is off: ${s.reason}`;
+    line.style.color = s.enabled ? 'var(--ok)' : 'var(--text-sec)';
+}
+
+function forkFillPlayers(players) {
+    const list = document.getElementById('external_players_list');
+    list.replaceChildren(...players.map(pl => {
+        const wrap = document.createElement('label');
+        wrap.className = 'toggle-wrap';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.className = 'toggle-input';
+        box.value = pl.id;
+        box.checked = pl.enabled;
+        const track = document.createElement('span');
+        track.className = 'toggle-track';
+        const text = document.createElement('span');
+        text.className = 'toggle-label';
+        const name = document.createElement('strong');
+        name.textContent = pl.name;
+        const platform = document.createElement('span');
+        platform.style.cssText = 'color:var(--text-sec);font-size:0.8rem;display:block';
+        platform.textContent = pl.platform;
+        text.append(name, platform);
+        wrap.append(box, track, text);
+        return wrap;
+    }));
+}
+
+async function forkSettingsRefresh() {
+    // A card whose data didn't load stays out of the save payload, so its stored values are kept.
+    try {
+        const res = await fetch('/api/stage/status');
+        if (res.ok) { forkCards.stage = await res.json(); forkFillStage(forkCards.stage); }
+    } catch (e) { console.error(e); }
+    try {
+        const res = await fetch('/api/external-players');
+        if (res.ok) { forkCards.players = (await res.json()).players; forkFillPlayers(forkCards.players); }
+    } catch (e) { console.error(e); }
+}
+
+window.addEventListener('DOMContentLoaded', forkSettingsRefresh);
+</script>

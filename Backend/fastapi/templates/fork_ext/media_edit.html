@@ -1,0 +1,84 @@
+{% include "fork_ext/quality.html" %}
+{% include "fork_ext/players.html" %}
+<style>
+  /* fork_ext file row links (PLAY-04, PLAY-07) */
+  .fme-url { width: 100%; margin-top: .4rem; padding: .3rem .55rem; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--text-sec); font-size: .74rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; text-overflow: ellipsis; }
+  .fme-links { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .4rem; }
+  .fme-link { display: inline-flex; align-items: center; gap: .35rem; padding: .2rem .65rem; border-radius: 9999px; border: 1px solid var(--border); color: var(--text-sec); font-size: .74rem; text-decoration: none; transition: background-color .15s var(--ease), color .15s var(--ease); }
+  .fme-link:hover { background: var(--card-high); color: var(--text); }
+  .fme-hint { display: flex; align-items: center; gap: .5rem; margin-bottom: 1rem; padding: .7rem .85rem; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg); font-size: .86rem; color: var(--text-sec); }
+  .fme-hint a { color: var(--primary); text-decoration: underline; }
+</style>
+<script>
+/* fork_ext file rows (PLAY-04, PLAY-07, DEF-32, DEF-34): text goes in via textContent, .value and .href only. */
+(() => {
+    const badgeValue = row => forkQuality.value(row.querySelector('.q-badge')?.textContent.trim());
+    document.querySelectorAll('.file-list').forEach(list => {
+        [...list.querySelectorAll(':scope > .file-row')]
+            .sort((a, b) => badgeValue(b) - badgeValue(a))
+            .forEach(row => list.appendChild(row));
+    });
+
+    const rows = [...document.querySelectorAll('.file-row')];
+    if (!rows.length) return;
+    const token = getCopylinkToken();
+
+    if (!token) {
+        const anchor = document.getElementById('movie-quality-list') || document.getElementById('season-tabs');
+        if (!anchor) return;
+        const hint = document.createElement('p');
+        hint.className = 'fme-hint';
+        const icon = document.createElement('i');
+        icon.className = 'fa-solid fa-key';
+        const link = document.createElement('a');
+        link.href = '/admin/access';
+        link.textContent = 'Create or renew an API token on the Tokens page';
+        hint.append(icon, link);
+        anchor.parentNode.insertBefore(hint, anchor);
+        return;
+    }
+
+    function makeLink(label, href, iconClass) {
+        const a = document.createElement('a');
+        a.className = 'fme-link';
+        a.href = href;
+        const icon = document.createElement('i');
+        icon.className = iconClass;
+        a.append(icon, label);
+        return a;
+    }
+
+    const targets = [];
+    for (const row of rows) {
+        const copy = row.querySelector('button[data-id][data-name]');
+        const main = row.querySelector('.file-main');
+        if (!copy || !main) continue;
+        // Same token and formula as upstream's copyStreamLink, so every link on the page agrees.
+        const url = `${location.origin}/dl/${token}/${copy.dataset.id}/${encodeURIComponent(copy.dataset.name || 'stream')}`;
+
+        const field = document.createElement('input');
+        field.type = 'text';
+        field.readOnly = true;
+        field.className = 'fme-url';
+        field.value = url;
+        field.setAttribute('aria-label', 'Stream URL');
+        field.addEventListener('focus', () => field.select());
+
+        const links = document.createElement('div');
+        links.className = 'fme-links';
+        const download = makeLink('Download', url, 'fa-solid fa-download');
+        download.target = '_blank';
+        download.rel = 'noopener';
+        links.append(download);
+
+        main.append(field, links);
+        targets.push([links, url]);
+    }
+
+    forkPlayers.load().then(players => {
+        for (const [links, url] of targets) {
+            for (const p of players) links.append(makeLink(`Open in ${p.name}`, forkPlayers.href(p.template, url), 'fa-solid fa-circle-play'));
+        }
+    });
+})();
+</script>

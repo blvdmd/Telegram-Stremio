@@ -107,13 +107,15 @@ async def _userbot_edit(chat_id: int, msg_id: int, new_caption: str):
         LOGGER.error(f"[USERBOT] Error while editing message {msg_id} in {chat_id}: {e}")
 
 
-async def delete_message(chat_id: int, msg_id: int):
-    await delete_messages_batch(chat_id, [msg_id])
+async def delete_message(chat_id: int, msg_id: int) -> bool:
+    return not await delete_messages_batch(chat_id, [msg_id])
 
 
-async def delete_messages_batch(chat_id: int, msg_ids: List[int]):
+#----- Returns the ids that could not be deleted (empty on full success)
+async def delete_messages_batch(chat_id: int, msg_ids: List[int]) -> List[int]:
+    failed: List[int] = []
     if not msg_ids:
-        return
+        return failed
 
     for i in range(0, len(msg_ids), DELETE_BATCH_SIZE):
         chunk = msg_ids[i:i + DELETE_BATCH_SIZE]
@@ -130,8 +132,11 @@ async def delete_messages_batch(chat_id: int, msg_ids: List[int]):
                 f"(no usable Userbot fallback)" if not _userbot_usable() else
                 f"Could not delete {len(remaining)} message(s) in {chat_id} even with Userbot fallback"
             )
+            failed.extend(remaining)
 
         await sleep(1)
+
+    return failed
 
 
 async def _delete_chunk(client, client_label: str, chat_id: int, msg_ids: List[int]) -> List[int]:

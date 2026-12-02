@@ -298,6 +298,8 @@
             <div class="stat-box"><div class="v" style="color:var(--info)" id="sc-sub-added">0</div><div class="l">Subtitles added</div></div>
             <div class="stat-box"><div class="v" id="sc-sub-skipped">0</div><div class="l">Subtitles skipped</div></div>
             <div class="stat-box"><div class="v" style="color:var(--danger)" id="sc-errors">0</div><div class="l">Errors</div></div>
+            <div class="stat-box"><div class="v" id="sc-stage-copied">0</div><div class="l">Stage copied</div></div>
+            <div class="stat-box"><div class="v" style="color:var(--danger)" id="sc-stage-failed">0</div><div class="l">Stage copy failed</div></div>
         </div>
 
         <div class="flex items-center gap-2 flex-wrap">
@@ -313,6 +315,8 @@
         </div>
         <p class="hint mt-3" id="scan-error" style="color:var(--danger);display:none"></p>
     </div>
+
+    {% include "fork_ext/maintenance_panel.html" %}
 
     <!-- ══ Bot Admin Manager ════════════════════════════════════════════ -->
     <div class="tool-card">
@@ -822,6 +826,8 @@ function renderScan(s) {
     setText('sc-sub-added', c.subtitles_added || 0);
     setText('sc-sub-skipped', c.subtitles_skipped || 0);
     setText('sc-errors', c.errors || 0);
+    setText('sc-stage-copied', c.stage_copied || 0);
+    setText('sc-stage-failed', c.stage_copy_failed || 0);
     setText('scan-elapsed', s.elapsed || '0s');
 
     const bar = document.getElementById('scan-bar');

@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from pymongo import ASCENDING, DESCENDING
 
 from Backend.config import Telegram
+from Backend.fork_ext.util.timefmt import to_utc_isoformat
 from Backend.helper.bounded import BoundedDict
 from Backend.helper.encrypt import decode_string, encode_string
 from Backend.helper.modal import Episode, MovieSchema, QualityDetail, QualityPart, Season, TVShowSchema
@@ -1091,7 +1092,7 @@ class Database:
             return [], [], total_count
 
         for db_index, count in reversed(db_counts):
-            if db_index < start_db_index:
+            if db_index > start_db_index:
                 continue
 
             db_key = f"storage_{db_index}"
@@ -1338,11 +1339,12 @@ class Database:
     async def insert_media(
         self, metadata_info: dict,
         channel: int, msg_id: int, size: str, name: str, raw_size: int = 0,
-        status: Optional[dict] = None
+        status: Optional[dict] = None, posted_at: Optional[datetime] = None
     ) -> Optional[ObjectId]:
 
         group_key = metadata_info.get("group_key")
         part_number = metadata_info.get("part_number")
+        posted_on = to_utc_isoformat(posted_at)
 
         if group_key:
             part = {
@@ -1360,6 +1362,8 @@ class Database:
                 size=part_size,
                 group_key=group_key,
                 parts=[QualityPart(**part)],
+                created_on=posted_on,
+                updated_on=posted_on,
             )
         else:
             quality_detail = QualityDetail(
@@ -1367,6 +1371,9 @@ class Database:
                 id=metadata_info['encoded_string'],
                 name=name,
                 size=size,
+                size_bytes=raw_size or None,
+                created_on=posted_on,
+                updated_on=posted_on,
             )
 
         def _as_int(val):

@@ -1,1 +1,3 @@
 assets/
+*.session*
+**/node_modules

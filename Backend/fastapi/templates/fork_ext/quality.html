@@ -1,0 +1,29 @@
+<script>
+    /* fork_ext quality helpers (PLAY-02, PLAY-04, DEF-30, DEF-32); shared by the Media and Files pages. */
+    window.forkQuality = (() => {
+        const TIERS = [
+            [2160, { key: '4k', main: '4K', sub: 'ULTRA HD' }],
+            [1440, { key: '2k', main: '2K', sub: 'QHD' }],
+            [1080, { key: '1080p', main: '1080p', sub: 'FULL HD' }],
+            [720, { key: '720p', main: '720p', sub: 'HD' }],
+            [480, { key: '480p', main: '480p', sub: 'SD' }],
+        ];
+    
+        function value(q) {
+            const s = String(q ?? '');
+            if (/\b(?:4k|uhd)\b/i.test(s)) return 2160;
+            if (/\b(?:2k|qhd)\b/i.test(s)) return 1440;
+            const m = s.match(/\d+/);
+            return m ? parseInt(m[0], 10) : 0;
+        }
+    
+        function tier(q) {
+            const v = value(q);
+            const hit = TIERS.find(([min]) => v >= min);
+            return hit ? hit[1] : null;
+        }
+    
+        return { value, tier };
+    })();
+    </script>
+    
