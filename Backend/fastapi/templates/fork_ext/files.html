@@ -355,6 +355,11 @@ window.forkFiles = (() => {
         if (f.caption) name.append(el('div', 'ff-caption', f.caption));
 
         const actions = el('div', 'ff-actions');
+        if (f.media_type === 'video' && f.chat_id && f.msg_id) {
+            const add = action('a', 'Add to library', 'fa-plus');
+            add.href = `/media/manage?media_type=movie&add=1&link=${encodeURIComponent(`https://t.me/c/${f.chat_id}/${f.msg_id}`)}`;
+            actions.append(add);
+        }
         const del = action('button', 'Delete', 'fa-trash', 'danger');
         del.addEventListener('click', () => deleteOne(f));
         const url = f.streaming_url;

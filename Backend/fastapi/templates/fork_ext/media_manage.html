@@ -50,3 +50,51 @@
     };
 })();
 </script>
+<script>
+/* fork_ext "Add to library" from the Files page: prefill upstream's manual-add modal from ?add=1&link=… */
+(() => {
+    const params = new URLSearchParams(location.search);
+    const link = params.get('link');
+    // Read now: upstream's ?add=1 handler strips the query on DOMContentLoaded, then opens the modal before this runs.
+    if (params.get('add') !== '1' || !link) return;
+    const one = v => Array.isArray(v) ? v[0] : v;
+    document.addEventListener('DOMContentLoaded', async () => {
+        const $ = id => document.getElementById(id);
+        $('ma-parts').querySelector('.ma-part-url').value = link;
+        let d;
+        try {
+            const res = await fetch('/api/media/resolve-telegram', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: link }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not resolve link');
+            d = data.data || {};
+        } catch (e) {
+            $('ma-resolve-state').textContent = e.message || 'Could not resolve link.';
+            $('ma-resolve-state').classList.remove('hidden');
+            showToast(e.message || 'Could not resolve link.', 'error', 'Error');
+            return;
+        }
+        const episode = one(d.episode);
+        if (episode != null) {
+            maSetType('tv');
+            $('ma-season').value = one(d.season) ?? '';
+            $('ma-episode').value = episode;
+        }
+        $('ma-name').value = d.name || '';
+        const quality = $('ma-quality');
+        const known = [...quality.options].find(o => d.quality && o.value.toLowerCase() === String(d.quality).toLowerCase());
+        if (known) quality.value = known.value;
+        else if (d.quality) { quality.value = '__custom'; $('ma-quality-custom').value = d.quality; $('ma-quality-custom').classList.remove('hidden'); }
+        $('ma-resolve-state').textContent = `Found: ${d.name || 'file'} (${d.size || '—'})`;
+        $('ma-resolve-state').classList.remove('hidden');
+        if (d.title) {
+            $('ma-search-query').value = d.title;
+            if (d.year) $('ma-m-year').value = one(d.year);
+            await maSearchTitles();
+            // a wrong year in the file name filters out every movie match, so retry once without it
+            if (d.year && !maSearchList.length) { $('ma-m-year').value = ''; await maSearchTitles(); }
+        }
+    });
+})();
+</script>

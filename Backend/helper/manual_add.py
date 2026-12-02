@@ -82,6 +82,8 @@ async def resolve_telegram_message(client, url: str = None, chat_id=None, msg_id
         "raw_size": raw_size,
         "size": get_readable_file_size(raw_size),
         "quality": quality,
+        "title": parsed.get("title"),
+        "year": parsed.get("year"),
         "season": parsed.get("season"),
         "episode": parsed.get("episode"),
         "width": getattr(media, "width", 0) or 0,
