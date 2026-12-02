@@ -23,6 +23,7 @@ Compatibility notes (2026-08):
 from __future__ import annotations
 
 import base64
+import zlib
 from datetime import datetime, timezone
 from typing import List
 from urllib.parse import quote, unquote, urljoin
@@ -133,10 +134,11 @@ def _prop_response(request: Request, token: str, node: VNode) -> Element:
 
     SubElement(prop, f"{{{DAV_NS}}}displayname").text = node.name or "root"
     SubElement(prop, f"{{{DAV_NS}}}getlastmodified").text = _http_date(node.mtime)
+    # crc32, not hash(): str hashes change every process start, which would make clients refetch after a restart
     SubElement(prop, f"{{{DAV_NS}}}getetag").text = (
-        f'"{hash((node.path, node.size, int(node.mtime))) & 0xFFFFFFFF:x}"'
+        f'"{zlib.crc32(f"{node.path}|{node.size}|{int(node.mtime)}".encode()):x}"'
     )
-    SubElement(prop, f"{{{DAV_NS}}}creationdate").text = _iso_date(node.mtime)
+    SubElement(prop, f"{{{DAV_NS}}}creationdate").text = _iso_date(node.ctime or node.mtime)
 
     if node.is_dir:
         rt = SubElement(prop, f"{{{DAV_NS}}}resourcetype")
@@ -292,7 +294,7 @@ async def webdav_get(request: Request, token: str, path: str = ""):
         for c in sorted(children, key=lambda n: (not n.is_dir, n.name.lower())):
             href = _href(request, token, c.path, c.is_dir)
             label = c.name + ("/" if c.is_dir else "")
-            size = "" if c.is_dir else f" ({c.size} bytes)"
+            size = f" ({_http_date(c.mtime)})" if c.is_dir else f" ({c.size} bytes, {_http_date(c.mtime)})"
             rows.append(f'<li><a href="{href}">{label}</a>{size}</li>')
         body = (
             f"<!DOCTYPE html><html><head><meta charset=utf-8><title>Index of {vpath}</title></head>"
@@ -306,12 +308,13 @@ async def webdav_get(request: Request, token: str, path: str = ""):
             "Content-Type": node.content_type,
             "Content-Length": str(len(node.nfo_body)),
             "Accept-Ranges": "bytes",
+            "Last-Modified": _http_date(node.mtime),
         }
         if request.method == "HEAD":
             return Response(status_code=200, headers=headers)
         return Response(content=node.nfo_body, media_type=node.content_type, headers=headers)
 
-    if node.kind in ("movie_video", "episode_video"):
+    if node.kind in ("movie_video", "episode_video", "unsorted_file"):
         if request.method == "HEAD":
             return Response(
                 status_code=200,
@@ -319,9 +322,12 @@ async def webdav_get(request: Request, token: str, path: str = ""):
                     "Content-Type": node.content_type,
                     "Content-Length": str(max(1, node.size)),
                     "Accept-Ranges": "bytes",
+                    "Last-Modified": _http_date(node.mtime),
                 },
             )
-        return await _stream_video(request, node, token, token_data)
+        response = await _stream_video(request, node, token, token_data)
+        response.headers.setdefault("Last-Modified", _http_date(node.mtime))
+        return response
 
     raise HTTPException(status_code=404, detail="Unsupported node type")
 

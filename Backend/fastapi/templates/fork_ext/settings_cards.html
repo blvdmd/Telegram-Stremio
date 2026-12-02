@@ -63,6 +63,12 @@ function forkSettingsPayload() {
     if (forkCards.players) {
         p.external_players = [...document.querySelectorAll('#external_players_list input:checked')].map(el => el.value);
     }
+    if (document.getElementById('webdav_names')) {
+        p.webdav_names = document.getElementById('webdav_names').value;
+        p.webdav_folder_dates = document.getElementById('webdav_folder_dates').value;
+        p.webdav_nfo = document.getElementById('webdav_nfo').checked;
+        p.webdav_files = document.getElementById('webdav_files').checked;
+    }
     return p;
 }
 
@@ -121,6 +127,11 @@ function forkFillPlayers(players) {
 }
 
 async function forkSettingsRefresh() {
+    // Runs on load and after a successful save: the shown WebDAV choices are now the saved ones.
+    for (const sel of document.querySelectorAll('#webdav_names, #webdav_folder_dates')) {
+        sel.dataset.saved = sel.value;
+        sel.dispatchEvent(new Event('change'));
+    }
     // A card whose data didn't load stays out of the save payload, so its stored values are kept.
     try {
         const res = await fetch('/api/stage/status');

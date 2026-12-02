@@ -4,7 +4,7 @@ from typing import Callable
 
 from fastapi import HTTPException
 
-from Backend.fork_ext import players
+from Backend.fork_ext import players, webdav
 from Backend.fork_ext.stage import service
 from Backend.helper.settings_manager import SettingsManager
 
@@ -36,6 +36,7 @@ def clean_payload(payload: dict, validate_channel_id: Callable[[str, str], str])
         payload["stage_target_channel"] = target
 
     players.clean_payload(payload)
+    webdav.clean_payload(payload)
 
     if _locked("stage_channel"):
         return ""

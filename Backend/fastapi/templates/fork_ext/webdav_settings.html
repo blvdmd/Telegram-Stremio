@@ -1,0 +1,55 @@
+        <!-- ── WebDAV options (fork_ext, WDV) ── -->
+        <label class="s-label" for="webdav_names" style="margin-top:1rem">FILE NAMES</label>
+        <select id="webdav_names" class="s-input" data-saved="{{ 'plex' if settings.webdav_names == 'plex' else 'telegram' }}">
+            <option value="telegram" {% if settings.webdav_names != 'plex' %}selected{% endif %}>Telegram file names (default)</option>
+            <option value="plex" {% if settings.webdav_names == 'plex' %}selected{% endif %}>Title - quality (Plex style)</option>
+        </select>
+        <p style="font-size:0.78rem;color:var(--text-sec);margin-top:0.35rem">
+            Telegram names tell variants of the same title apart. Every name is cut to 250 bytes for SMB.
+        </p>
+        <p id="webdav_names_warning" style="font-size:0.78rem;color:var(--warn);margin-top:0.35rem" hidden>
+            <i class="fa-solid fa-triangle-exclamation"></i>
+            Changing this renames every video in WebDAV. Media servers and clients that already indexed it (Kodi, Jellyfin, Plex, Infuse, rclone) may need a rescan.
+        </p>
+
+        <label class="s-label" for="webdav_folder_dates" style="margin-top:1.25rem">FOLDER DATES</label>
+        <select id="webdav_folder_dates" class="s-input" data-saved="{{ 'updated' if settings.webdav_folder_dates == 'updated' else 'posted' }}">
+            <option value="posted" {% if settings.webdav_folder_dates != 'updated' %}selected{% endif %}>Newest file's Telegram post date (default)</option>
+            <option value="updated" {% if settings.webdav_folder_dates == 'updated' %}selected{% endif %}>When the title last changed here (files added or removed, rescans)</option>
+        </select>
+        <div style="font-size:0.78rem;color:var(--text-sec);margin-top:0.35rem">
+            The modified date of each movie and show folder, which is what "sort by date" uses. Files always show their own post date when it is known.
+            <ul style="margin:0.35rem 0 0 1.1rem;list-style:disc">
+                <li><strong>Post date:</strong> sorts by how new the content is. Scanning a channel today whose files were posted in 2023 keeps those folders at 2023; deleting a file doesn't move the folder.</li>
+                <li><strong>Last gained or lost a file:</strong> sorts like "recently added" (Stremio's Latest). That 2023 scan dates every folder today, and adding a 4K copy, deleting a file, applying a metadata rescan or editing a file's caption moves the folder to the top. Saving details on the Edit page doesn't.</li>
+            </ul>
+        </div>
+        <p id="webdav_folder_dates_warning" style="font-size:0.78rem;color:var(--warn);margin-top:0.35rem" hidden>
+            <i class="fa-solid fa-triangle-exclamation"></i>
+            Changing this changes the date of every movie and show folder, so the order of a date-sorted listing changes. Clients that cache dates (rclone, Kodi, Jellyfin) may need a refresh or rescan to show it.
+        </p>
+
+        <label class="toggle-wrap" style="margin-top:1.25rem">
+            <input type="checkbox" class="toggle-input" id="webdav_nfo" {% if settings.webdav_nfo %}checked{% endif %}>
+            <span class="toggle-track"></span>
+            <span class="toggle-label">
+                <strong>Show NFO files</strong>
+                <span style="color:var(--text-sec);font-size:0.8rem;display:block">Kodi / Jellyfin metadata files next to each title.</span>
+            </span>
+        </label>
+
+        <label class="toggle-wrap" style="margin-top:1rem">
+            <input type="checkbox" class="toggle-input" id="webdav_files" {% if settings.webdav_files is not defined or settings.webdav_files %}checked{% endif %}>
+            <span class="toggle-track"></span>
+            <span class="toggle-label">
+                <strong>Show unsorted files</strong>
+                <span style="color:var(--text-sec);font-size:0.8rem;display:block">Adds a <code>Files/</code> folder with the files from the Files page.</span>
+            </span>
+        </label>
+        <script>
+        for (const id of ['webdav_names', 'webdav_folder_dates']) {
+            document.getElementById(id).addEventListener('change', e => {
+                document.getElementById(`${id}_warning`).hidden = e.target.value === e.target.dataset.saved;
+            });
+        }
+        </script>

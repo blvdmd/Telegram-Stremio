@@ -9,13 +9,14 @@ Layout (stable paths):
   │       ├── Title (Year) - 1080p.mkv
   │       ├── Title (Year).nfo
   │       └── poster.jpg
-  └── TV Shows/
-      └── Show Name (Year)/
-          ├── tvshow.nfo
-          └── Season 01/
-              ├── season.nfo
-              ├── Show Name S01E01 - Episode Title - 1080p.mkv
-              └── Show Name S01E01 - Episode Title.nfo
+  ├── TV Shows/
+  │   └── Show Name (Year)/
+  │       ├── tvshow.nfo
+  │       └── Season 01/
+  │           ├── season.nfo
+  │           ├── Show Name S01E01 - Episode Title - 1080p.mkv
+  │           └── Show Name S01E01 - Episode Title.nfo
+  └── Files/                    (unsorted files; see fork_ext/webdav.py for names, NFO and /Files options)
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 from Backend import db
+from Backend.fork_ext import webdav as fork_webdav
 from Backend.helper.nfo_generator import episode_nfo, movie_nfo, season_nfo, tvshow_nfo
 from Backend.logger import LOGGER
 
@@ -48,11 +50,11 @@ def movie_folder_name(doc: Dict[str, Any]) -> str:
     year = doc.get("release_year")
     base = safe_name(title)
     if year:
-        return f"{base} ({year})"
+        return fork_webdav.cap(f"{base} ({year})")
     tmdb = doc.get("tmdb_id")
     if tmdb:
-        return f"{base} {{tmdb-{tmdb}}}"
-    return base
+        return fork_webdav.cap(f"{base} {{tmdb-{tmdb}}}")
+    return fork_webdav.cap(base)
 
 
 def show_folder_name(doc: Dict[str, Any]) -> str:
@@ -112,6 +114,7 @@ class VNode:
     is_dir: bool
     size: int = 0
     mtime: float = field(default_factory=time.time)
+    ctime: Optional[float] = None
     content_type: str = "application/octet-stream"
     # for files:
     kind: str = ""                     # movie_video | movie_nfo | show_nfo | season_nfo | episode_video | episode_nfo | poster
@@ -141,6 +144,7 @@ class WebDAVFilesystem:
         self._root: Optional[VNode] = None
         self._built_at: float = 0.0
         self._building = False
+        self._key: Optional[tuple] = None
 
     def invalidate(self) -> None:
         self._built_at = 0.0
@@ -148,18 +152,22 @@ class WebDAVFilesystem:
 
     async def ensure_tree(self) -> VNode:
         now = time.time()
+        key = fork_webdav.build_key()
+        if self._key != key:
+            self.invalidate()
         if self._root is not None and (now - self._built_at) < self.cache_ttl:
             return self._root
         if self._building:
             # another coroutine is building; wait briefly for it
             for _ in range(50):
                 await _async_sleep(0.1)
-                if self._root is not None and (time.time() - self._built_at) < self.cache_ttl:
+                if self._root is not None and self._key == key and (time.time() - self._built_at) < self.cache_ttl:
                     return self._root
         self._building = True
         try:
-            root = await self._build_tree()
+            root = await self._build_tree(*key)
             self._root = root
+            self._key = key
             self._built_at = time.time()
             return root
         finally:
@@ -171,6 +179,7 @@ class WebDAVFilesystem:
         if path in ("", "/"):
             return root
         parts = [p for p in path.strip("/").split("/") if p]
+        opts = fork_webdav.options()
         node = root
         for part in parts:
             if not node.is_dir:
@@ -180,7 +189,7 @@ class WebDAVFilesystem:
                 # case-insensitive fallback
                 lower = part.lower()
                 child = next((c for n, c in node.children.items() if n.lower() == lower), None)
-            if child is None:
+            if child is None or not fork_webdav.visible(child, opts):
                 return None
             node = child
         return node
@@ -189,9 +198,10 @@ class WebDAVFilesystem:
         node = await self.resolve(path)
         if node is None or not node.is_dir:
             return []
-        return list(node.children.values())
+        opts = fork_webdav.options()
+        return [c for c in node.children.values() if fork_webdav.visible(c, opts)]
 
-    async def _build_tree(self) -> VNode:
+    async def _build_tree(self, names: str = "plex", folder_dates: str = "posted") -> VNode:
         LOGGER.info("[WebDAV] Building virtual filesystem tree…")
         root = VNode(path="/", name="", is_dir=True)
         movies_dir = VNode(path="/Movies", name="Movies", is_dir=True)
@@ -220,26 +230,22 @@ class WebDAVFilesystem:
                 async for doc in cursor:
                     doc = _oid_str(doc)
                     doc.setdefault("db_index", db_index)
-                    folder = movie_folder_name(doc)
-                    # avoid collisions
-                    base_folder = folder
-                    n = 2
-                    while folder in movies_dir.children:
-                        folder = f"{base_folder} [{n}]"
-                        n += 1
+                    doc_ts = fork_webdav.to_ts(doc.get("updated_on")) or time.time()
+                    folder = fork_webdav.unique(movies_dir.children, movie_folder_name(doc), is_dir=True)
                     folder_path = f"/Movies/{folder}"
-                    fnode = VNode(path=folder_path, name=folder, is_dir=True,
+                    fnode = VNode(path=folder_path, name=folder, is_dir=True, mtime=doc_ts, kind="title_dir",
                                   media_type="movie", tmdb_id=doc.get("tmdb_id"), db_index=db_index)
                     movies_dir.children[folder] = fnode
 
                     # NFO
-                    nfo_name = f"{folder}.nfo"
+                    nfo_name = fork_webdav.cap(f"{folder}.nfo")
                     nfo_bytes = movie_nfo(doc).encode("utf-8")
                     fnode.children[nfo_name] = VNode(
                         path=f"{folder_path}/{nfo_name}",
                         name=nfo_name,
                         is_dir=False,
                         size=len(nfo_bytes),
+                        mtime=doc_ts,
                         content_type="text/xml; charset=utf-8",
                         kind="movie_nfo",
                         nfo_body=nfo_bytes,
@@ -252,8 +258,8 @@ class WebDAVFilesystem:
                     q = pick_best_quality(qualities)
                     # also expose every quality as separate file
                     for qual in qualities:
-                        video_node = self._movie_video_node(folder_path, folder, doc, qual)
-                        if video_node and video_node.name not in fnode.children:
+                        video_node = self._movie_video_node(folder_path, folder, doc, qual, names, fnode.children)
+                        if video_node:
                             fnode.children[video_node.name] = video_node
                     if not qualities and q is None:
                         pass
@@ -267,14 +273,10 @@ class WebDAVFilesystem:
                 async for doc in cursor:
                     doc = _oid_str(doc)
                     doc.setdefault("db_index", db_index)
-                    folder = show_folder_name(doc)
-                    base_folder = folder
-                    n = 2
-                    while folder in shows_dir.children:
-                        folder = f"{base_folder} [{n}]"
-                        n += 1
+                    doc_ts = fork_webdav.to_ts(doc.get("updated_on")) or time.time()
+                    folder = fork_webdav.unique(shows_dir.children, show_folder_name(doc), is_dir=True)
                     folder_path = f"/TV Shows/{folder}"
-                    snode = VNode(path=folder_path, name=folder, is_dir=True,
+                    snode = VNode(path=folder_path, name=folder, is_dir=True, mtime=doc_ts, kind="title_dir",
                                   media_type="tv", tmdb_id=doc.get("tmdb_id"), db_index=db_index)
                     shows_dir.children[folder] = snode
 
@@ -285,6 +287,7 @@ class WebDAVFilesystem:
                         name="tvshow.nfo",
                         is_dir=False,
                         size=len(nfo_bytes),
+                        mtime=doc_ts,
                         content_type="text/xml; charset=utf-8",
                         kind="show_nfo",
                         nfo_body=nfo_bytes,
@@ -315,6 +318,7 @@ class WebDAVFilesystem:
                             name="season.nfo",
                             is_dir=False,
                             size=len(snfo),
+                            mtime=doc_ts,
                             content_type="text/xml; charset=utf-8",
                             kind="season_nfo",
                             nfo_body=snfo,
@@ -331,18 +335,19 @@ class WebDAVFilesystem:
                             qualities = ep.get("telegram") or []
                             for qual in qualities:
                                 vnode = self._episode_video_node(
-                                    season_path, show_short, sn, en, ep_title, doc, ep, qual
+                                    season_path, show_short, sn, en, ep_title, doc, ep, qual, names, season_node.children
                                 )
-                                if vnode and vnode.name not in season_node.children:
+                                if vnode:
                                     season_node.children[vnode.name] = vnode
                             # one episode NFO (shared across qualities)
-                            ep_nfo_name = f"{show_short} S{sn:02d}E{en:02d} - {ep_title}.nfo"
+                            ep_nfo_name = fork_webdav.cap(f"{show_short} S{sn:02d}E{en:02d} - {ep_title}.nfo")
                             ep_nfo_bytes = episode_nfo(doc, sn, ep).encode("utf-8")
                             season_node.children[ep_nfo_name] = VNode(
                                 path=f"{season_path}/{ep_nfo_name}",
                                 name=ep_nfo_name,
                                 is_dir=False,
                                 size=len(ep_nfo_bytes),
+                                mtime=doc_ts,
                                 content_type="text/xml; charset=utf-8",
                                 kind="episode_nfo",
                                 nfo_body=ep_nfo_bytes,
@@ -356,16 +361,19 @@ class WebDAVFilesystem:
             except Exception as e:
                 LOGGER.warning("[WebDAV] tv scan failed on %s: %s", db_key, e)
 
-        LOGGER.info("[WebDAV] Tree ready: %s movies, %s shows", movie_count, show_count)
+        file_count = await fork_webdav.add_files_dir(root, storage_keys)
+        fork_webdav.stamp_dirs(root, folder_dates)
+        LOGGER.info("[WebDAV] Tree ready: %s movies, %s shows, %s unsorted files", movie_count, show_count, file_count)
         return root
 
-    def _movie_video_node(self, folder_path: str, folder: str, doc: dict, qual: dict) -> Optional[VNode]:
+    def _movie_video_node(self, folder_path: str, folder: str, doc: dict, qual: dict,
+                          names: str = "plex", taken: Optional[dict] = None) -> Optional[VNode]:
         qlabel = safe_name(str(qual.get("quality") or "Unknown"), 20)
         raw_name = qual.get("name") or folder
         ext = quality_ext(raw_name)
-        fname = f"{folder} - {qlabel}{ext}"
-        size = parse_size_bytes(qual.get("size"), qual.get("parts"))
-        return VNode(
+        fname = fork_webdav.unique(taken or {}, fork_webdav.video_name(names, f"{folder} - {qlabel}{ext}", qual.get("name"), ext))
+        size = parse_size_bytes(qual.get("size_bytes") or qual.get("size"), qual.get("parts"))
+        node = VNode(
             path=f"{folder_path}/{fname}",
             name=fname,
             is_dir=False,
@@ -379,6 +387,8 @@ class WebDAVFilesystem:
             tmdb_id=doc.get("tmdb_id"),
             db_index=doc.get("db_index"),
         )
+        fork_webdav.stamp(node, qual, doc)
+        return node
 
     def _episode_video_node(
         self,
@@ -390,13 +400,16 @@ class WebDAVFilesystem:
         doc: dict,
         ep: dict,
         qual: dict,
+        names: str = "plex",
+        taken: Optional[dict] = None,
     ) -> Optional[VNode]:
         qlabel = safe_name(str(qual.get("quality") or "Unknown"), 20)
         raw_name = qual.get("name") or f"{show_short}.S{sn:02d}E{en:02d}"
         ext = quality_ext(raw_name)
-        fname = f"{show_short} S{sn:02d}E{en:02d} - {ep_title} - {qlabel}{ext}"
-        size = parse_size_bytes(qual.get("size"), qual.get("parts"))
-        return VNode(
+        plex_name = f"{show_short} S{sn:02d}E{en:02d} - {ep_title} - {qlabel}{ext}"
+        fname = fork_webdav.unique(taken or {}, fork_webdav.video_name(names, plex_name, qual.get("name"), ext))
+        size = parse_size_bytes(qual.get("size_bytes") or qual.get("size"), qual.get("parts"))
+        node = VNode(
             path=f"{season_path}/{fname}",
             name=fname,
             is_dir=False,
@@ -412,6 +425,8 @@ class WebDAVFilesystem:
             season_number=sn,
             episode_number=en,
         )
+        fork_webdav.stamp(node, qual, doc)
+        return node
 
 
 def normalize_path(path: str) -> str:
