@@ -15,6 +15,7 @@ from fastapi.responses import StreamingResponse
 
 from Backend import db
 from Backend.fastapi.security.tokens import verify_token
+from Backend.fork_ext import streaming as fork_streaming
 from Backend.helper.bounded import BoundedDict
 from Backend.helper.analytics import client_ip_from, record_stream_start
 from Backend.helper import own_bots
@@ -144,7 +145,9 @@ def warm_streamers() -> None:
 
 
 def _prefetch_for(index: int) -> tuple[int, int]:
-    return (1, 1) if index == USERBOT_CLIENT_INDEX else get_parallel_prefetch(len(_clients()) - 1)
+    if index == USERBOT_CLIENT_INDEX:
+        return (1, 1)
+    return fork_streaming.parallel_for(len(_clients())) or get_parallel_prefetch(len(_clients()) - 1)
 
 
 #----- Run fetch(streamer) on the Userbot when it is the default streamer, else (or on failure) on the bot pool
@@ -155,6 +158,8 @@ async def _db_client(fetch):
         except Exception as e:
             LOGGER.warning(f"[USERBOT] Falling back to bots: {e}")
     index = select_best_client(0)
+    if fork_streaming.stream_bots():
+        index = fork_streaming.free_primary(index, _clients())
     streamer = _get_streamer(_clients()[index], index)
     return index, streamer, await fetch(streamer)
 
@@ -361,7 +366,7 @@ async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str
     offset = start - (start % chunk_size)
     first_part_cut = start - offset
     last_part_cut = (end % chunk_size) + 1
-    part_count = math.ceil(end / chunk_size) - math.floor(offset / chunk_size)
+    part_count = end // chunk_size - offset // chunk_size + 1
     stream_id = secrets.token_hex(8)
     decoded_name = unquote(request.path_params.get("name", ""))
     final_title = await _lookup_title(stream_id_hash, decoded_name)
@@ -378,7 +383,11 @@ async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str
     parallelism, prefetch_count = _prefetch_for(index)
     extra_clients_for_stream = []
     clients = _clients()
-    if parallelism > 1 and len(clients) > 1:
+    flood_aware = bool(fork_streaming.stream_bots())
+    if flood_aware and parallelism > 1:
+        extra_clients_for_stream = await fork_streaming.extras(
+            index, clients, parallelism - 1, lambda i: _get_streamer(clients[i], i), chat_id, msg_id)
+    elif parallelism > 1 and len(clients) > 1:
         other_indices = sorted((i for i in clients if i != index), key=lambda i: work_loads.get(i, 0))
 
         async def _get_extra_file_id(ec_idx: int):
@@ -410,6 +419,7 @@ async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str
         chat_id=chat_id,
         message_id=msg_id,
         extra_clients=extra_clients_for_stream,
+        flood_aware=flood_aware,
     )
 
     asyncio.create_task(track_usage(stream_id, token, token_data))
@@ -497,7 +507,7 @@ async def global_media_streamer(request: Request, chat_id: int, msg_id: int, tok
     offset = start - (start % chunk_size)
     first_part_cut = start - offset
     last_part_cut = (end % chunk_size) + 1
-    part_count = math.ceil(end / chunk_size) - math.floor(offset / chunk_size)
+    part_count = end // chunk_size - offset // chunk_size + 1
     stream_id = secrets.token_hex(8)
 
     file_name, mime_type = _resolve_filename_mime(file_id)

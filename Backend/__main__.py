@@ -9,6 +9,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from Backend import __version__, db
 from Backend.fastapi import server
 from Backend.fastapi.main import app
+from Backend.fork_ext import warmup as fork_warmup
 from Backend.helper import subscription_task_manager
 from Backend.helper.link_checker import DeadLinkChecker
 from Backend.helper.own_bots import reload_helpers, sweep_copies, warm_pools
@@ -69,6 +70,7 @@ async def start_services():
         await initialize_clients()
         from Backend.fastapi.routes.stream_routes import warm_streamers
         warm_streamers()
+        fork_warmup.start()
         LOGGER.info(f"Helper bots: {await reload_helpers()} active")
         loop.create_task(sweep_copies())
         loop.create_task(warm_pools())

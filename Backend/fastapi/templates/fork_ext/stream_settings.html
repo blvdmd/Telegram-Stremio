@@ -1,0 +1,20 @@
+        <!-- ── Bots per stream (fork_ext, STR) ── -->
+        <label class="s-label" for="stream_bots" style="margin-top:1.25rem">BOTS PER STREAM</label>
+        <select id="stream_bots" class="s-input">
+            <option value="0">Automatic</option>
+        </select>
+        <p style="font-size:0.78rem;color:var(--text-sec);margin-top:0.35rem">
+            How many bots share one stream. A fixed number makes a single stream faster and steers around bots that hit a FloodWait,
+            but adds no total capacity: several streams at once share the same bots, and more bots per file means more FloodWait risk.
+        </p>
+
+        <!-- ── Startup warm-up (fork_ext, STR) ── -->
+        <label class="s-label" for="bot_warmup" style="margin-top:1.25rem">STARTUP WARM-UP</label>
+        <select id="bot_warmup" class="s-input">
+            <option value="auto">Automatic (default)</option>
+            <option value="full">Full</option>
+        </select>
+        <p style="font-size:0.78rem;color:var(--text-sec);margin-top:0.35rem">
+            Full connects the bots one at a time in the background, retries failures and keeps new bots warm, so the first play after a restart starts faster.
+        </p>
+        <p id="bot_warmup_status" style="font-size:0.85rem;margin-top:0.5rem;color:var(--text-sec)" hidden></p>

@@ -14,6 +14,8 @@ from pyrogram.file_id import FileId
 from pyrogram.session import Auth, Session
 
 from Backend import db
+from Backend.fork_ext import streaming as fork_streaming
+from Backend.fork_ext import warmup as fork_warmup
 from Backend.helper.exceptions import FileNotFound
 from Backend.helper.pyro import get_file_ids
 from Backend.logger import LOGGER
@@ -76,7 +78,8 @@ class ByteStreamer:
         if client_index >= 0:
             ByteStreamer._instances[client_index] = self
         asyncio.create_task(self._clean_cache())
-        asyncio.create_task(self._prewarm_sessions())
+        if not fork_warmup.manages(client):
+            asyncio.create_task(self._prewarm_sessions())
         _ensure_stale_cleaner()
 
     async def _prewarm_sessions(self):
@@ -142,6 +145,7 @@ class ByteStreamer:
         chat_id: Optional[int] = None,
         message_id: Optional[int] = None,
         extra_clients: Optional[List] = None,
+        flood_aware: bool = False,
     ):
         if not stream_id:
             stream_id = secrets.token_hex(8)
@@ -211,7 +215,13 @@ class ByteStreamer:
             tries = 0
             flood_tries = 0
             while tries < 3 and flood_tries < 5 and not stop_event.is_set():
-                c_idx, c_session, c_loc_box, c_refresh = session_pool[(seq_idx + tries) % len(session_pool)]
+                if flood_aware:
+                    entry, wait = fork_streaming.pick(session_pool, seq_idx + tries)
+                    if wait:
+                        await asyncio.sleep(wait)
+                    c_idx, c_session, c_loc_box, c_refresh = entry
+                else:
+                    c_idx, c_session, c_loc_box, c_refresh = session_pool[(seq_idx + tries) % len(session_pool)]
                 try:
                     r = await asyncio.wait_for(
                         c_session.send(
@@ -238,6 +248,11 @@ class ByteStreamer:
 
                     if "FILE_REFERENCE" in err_str or "file_reference" in err_str.lower():
                         await c_refresh()
+
+                    if flood_aware and (flood := fork_streaming.flood_wait(e)) is not None:
+                        fork_streaming.bench(c_idx, flood)
+                        flood_tries += 1
+                        continue
 
                     flood_m = re.search(r'wait of (\d+) second', err_str, re.IGNORECASE)
                     if flood_m:

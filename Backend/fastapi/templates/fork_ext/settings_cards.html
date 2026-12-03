@@ -47,7 +47,7 @@
 
 <script>
 /* fork_ext cards: filled with textContent / .value only, so nothing needs escaping. */
-const forkCards = { stage: null, players: null };
+const forkCards = { stage: null, players: null, streaming: null };
 
 function forkSettingsPayload() {
     const p = {};
@@ -69,7 +69,26 @@ function forkSettingsPayload() {
         p.webdav_nfo = document.getElementById('webdav_nfo').checked;
         p.webdav_files = document.getElementById('webdav_files').checked;
     }
+    if (forkCards.streaming) {
+        p.stream_bots = Number(document.getElementById('stream_bots').value);
+        p.bot_warmup = document.getElementById('bot_warmup').value;
+    }
     return p;
+}
+
+function forkFillStreaming(s) {
+    const sel = document.getElementById('stream_bots');
+    sel.length = 0;
+    sel.add(new Option(`Automatic (now ${s.auto} per stream, ${s.bots} bots connected)`, '0'));
+    // A saved value above the connected bots stays selectable; the server accepts at most 20.
+    for (let n = 1; n <= Math.min(20, Math.max(s.bots, s.stream_bots)); n++) sel.add(new Option(String(n), String(n)));
+    sel.value = String(s.stream_bots);
+
+    const w = s.warmup;
+    document.getElementById('bot_warmup').value = w.mode;
+    const line = document.getElementById('bot_warmup_status');
+    line.textContent = `${w.bots_ready} of ${w.bots} bots warm, ${w.retrying} DC session${w.retrying === 1 ? '' : 's'} retrying`;
+    line.hidden = w.mode !== 'full';
 }
 
 function forkFillStage(s) {
@@ -140,6 +159,10 @@ async function forkSettingsRefresh() {
     try {
         const res = await fetch('/api/external-players');
         if (res.ok) { forkCards.players = (await res.json()).players; forkFillPlayers(forkCards.players); }
+    } catch (e) { console.error(e); }
+    try {
+        const res = await fetch('/api/streaming/status');
+        if (res.ok) { forkCards.streaming = await res.json(); forkFillStreaming(forkCards.streaming); }
     } catch (e) { console.error(e); }
 }
 

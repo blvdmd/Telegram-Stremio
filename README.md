@@ -47,6 +47,12 @@
   * [🔍 Global Search](#-global-search)
   * [📢 Announcement Channel](#-announcement-channel)
   * [🚑 Skip Channel](#-skip-channel)
+  * [🎭 Stage Channel](#-stage-channel)
+  * [🎞️ Media pages](#️-media-pages)
+  * [▶️ External Players](#️-external-players)
+  * [🗃️ Unsorted Files](#️-unsorted-files)
+  * [📂 Files page](#-files-page)
+  * [💽 WebDAV](#-webdav)
 * [🏷️ Fixing Wrong Metadata](#️-fixing-wrong-metadata)
 * [🛠️ Managing Your Server (logs, restart, update)](#️-managing-your-server-logs-restart-update)
 * [💳 Subscriptions & Access](#-subscriptions--access)
@@ -578,6 +584,75 @@ Sometimes a forwarded file can't be indexed — the caption has **no title** or 
 
 > 🗑️ **Optional:** the **Delete original on metadata fail** toggle (it appears once a Skip Channel is set) removes the file from the main channel after it's copied into the Skip Channel.
 
+## 🎭 Stage Channel
+
+A file forwarded into an auth channel keeps its forward header, so it stops playing if the origin chat is banned or deleted. With a **stage channel**, you forward into the stage instead: the bot copies each file **without the forward header** into an auth channel and indexes that copy. The copy no longer depends on the origin chat.
+
+**How to use:**
+1. Create a channel and make your bot an **admin** there.
+2. In **Settings → Stage Channel**, enter its `-100…` id and click **Save Settings**. It must not be any of your other channels (auth, manual, global search, anime, announcement or skip); saving one of those is refused with "can't be in both … and STAGE channels".
+3. Forward files (videos, documents, audio, voice notes, round videos, GIFs) into the stage channel. Text posts are ignored.
+4. Each file is copied into the **Target auth channel** (default: the first auth channel) and then indexed like any new post. Unsorted entries keep the **original** source channel and link.
+
+The **Stage Channel** card has:
+- **Stage channel**: the id (its title is shown below once the bot has opened it). Leave empty to turn stage off.
+- **Delete stage post after copy**: removes each stage post once its copy is recorded.
+- **Target auth channel**: "First AUTH channel (default)" or one of your auth channels. Saving a target that isn't an auth channel is refused; if you later remove the chosen channel from the auth list, the first auth channel is used and a warning is logged.
+- A status line: "Stage is on: copying into …" or "Stage is off: <reason>" (the id isn't a `-100…` id, it matches another channel role, the bot can't open it, or there are no auth channels).
+
+A save applies at once, with no restart. Each stage post is copied once; the mapping is kept in the tracking DB.
+
+The card reads `GET /api/stage/status` (on or off with the reason, channel id and title, target, delete mode, which fields `config.env` locks, and the auth channels). It needs the admin session.
+
+**`config.env` lock:** `STAGE_CHANNEL` and `STAGE_DELETE_AFTER_COPY` still work and win over Settings. While one is set, its field is greyed out with "Set by STAGE_CHANNEL in config.env; remove it there to edit here" (or STAGE_DELETE_AFTER_COPY), and saving keeps the stored value. A clash between `STAGE_CHANNEL` and another channel never blocks saving; it shows up as the off reason.
+
+**Re-check:** if the bot couldn't open the stage channel (for example it wasn't an admin yet), fix that and reload Settings (or open the Tools / maintenance channel list): the failed check is tried again, so stage turns on without a restart.
+
+**Catching up after downtime:** stage posts made while the bot was offline are copied by a channel scan. On the **Tools** page the stage channel is listed first, labelled **"(Stage)"**, and a scan always visits it before the auth channels. The scan copies each stage file that has no copy yet and indexes the copy; the auth-channel pass then skips copies that are already indexed. Rescanning the stage channel only restarts its scan position; it never removes copies or their mapping. Scans only accept the stage channel (when it is on) and your auth channels: other channel ids are dropped from a request, and a request with only unknown ids is refused with "None of the requested channels are configured for scanning".
+
+## 🎞️ Media pages
+
+- **Media → Movies / TV shows** (`/media/manage`): each card shows a badge for its best quality (4K, 2K, 1080p, 720p or 480p; `4K` and `UHD` labels count as 4K), a count per quality (e.g. `4K: 1`, `1080p: 2`; TV counts files, not episodes) and, on hover, the full breakdown including **Other** for files below 480p or without a quality.
+- **Edit** (`/media/edit`): files are listed best quality first (2160p, 1440p, 1080p, …). Each file shows its stream URL in a read-only field, a **Download** link and one **Open in …** link per enabled [external player](#️-external-players). These links and **Copy link** use the same token: the oldest usable token on the Tokens page (owner-linked first), or the auto-created "Stream links" token when none exists. If tokens exist but none is usable, the page shows "Create or renew an API token on the Tokens page" instead of the links.
+- Old fork links still work: `/play?media_type=tv` opens the Media page and `/play/files?tmdb_id=…&db_index=…&media_type=…` opens that title's Edit page (both ask for the admin login).
+
+## ▶️ External Players
+
+**Settings → External Players** lists the players that can get an "Open in" button next to file links: VLC (iOS, Android), Infuse (iOS, tvOS, macOS), IINA (macOS), mpv (desktop, needs [mpv-handler](https://github.com/akiirui/mpv-handler)), PotPlayer (Windows), MX Player (Android), Outplayer (iOS) and nPlayer (iOS, Android). Tick the ones you use and click **Save Settings**; none are enabled by default. The buttons appear on each file of a title's [Edit page](#️-media-pages) and of the [Files page](#-files-page).
+
+## 🗃️ Unsorted Files
+
+Files in an **auth channel** that don't become a movie or episode are kept in an `unsorted` list in your storage databases instead of being dropped:
+- **non-video files** (archives, audio, PDFs and other documents) — the bot no longer replies "Not supported";
+- **videos whose metadata lookup failed** — still copied to the Skip Channel if one is set, and also listed here with the reason. If the original was deleted from the main channel, the entry points at the Skip Channel copy, so your bots must be able to read that channel to stream it.
+
+Each Telegram message is stored once. Deleting the message from the auth channel removes its entry. Manual channels behave as before. Entries left by the original fork are upgraded automatically at startup: their chat and message ids are filled in and duplicate entries of the same message are removed. Browse them on the [Files page](#-files-page) or through the [unsorted files API](#️-unsorted-files-api).
+
+A **channel scan** (Tools page) fills this list the same way, and skips messages that are already indexed, already in unsorted, or already converted to copies. A **Rescan** of a channel also clears its failed-video entries so their metadata is looked up again; other unsorted files are kept.
+
+To turn an unsorted video into a movie or episode, use **Add to library** on the [Files page](#-files-page), or edit its caption in Telegram to include the IMDb id (`tt1234567`) or an IMDb/TMDB link (plus `S01E05` for an episode). Either way the entry leaves this list once the file is indexed, and the Telegram message stays. Don't use **Delete** for this: it deletes the Telegram message too.
+
+## 📂 Files page
+
+**Files** in the side menu, right after Media (`/files`, admin login; also in the phone dock) lists the [unsorted files](#️-unsorted-files):
+- **Filters:** search by file name or caption (Enter or **Search**), type (All, Archives, Audio, Documents, Video, Other) and sort (newest, oldest, name A–Z / Z–A, largest, smallest). Type and sort apply at once; each change goes back to page 1 and clears the selection.
+- **Table:** type icon, file name with its caption, source (a link to the original post, the channel name, or "Direct Upload"), quality chip, duration, size and post date in your local time. **Columns** hides Source, Quality or Duration; drag a column edge (or focus it and use the arrow keys) to resize it.
+- **Per file:** **Add to library** (videos only), **Download**, **Copy link**, one **Open in …** per enabled [external player](#️-external-players), and **Delete**. Links use the same token as the Edit page; if no token is usable, the page shows "Create or renew an API token on the Tokens page" and only **Add to library** and **Delete** are offered.
+- **Add to library** opens the Media page's **Add Content Manually** form with the file's Telegram link filled in. It reads the file name, switches to **TV Show** with season and episode filled when it finds an episode number, sets the quality, and searches TMDB with the guessed title. Pick the right match (or search again by name, IMDb id/link or TMDB id/link), check season and episode, then **Add Content**. The file then leaves this list; the Telegram message is kept.
+- **Bulk delete:** tick files on any page (the header box selects the current page), then **Delete selected**. Up to 50 files are deleted at once with a "Deleted N files" summary; more than 50 run as a background job whose progress shows in the Scan & Tidy card below the table.
+- Deleting removes the entry **and** the Telegram message, and can't be undone. If Telegram refuses, the entry is kept and the delete reports failure.
+- Page size (25, 50, 100, 200), sort, type, hidden columns and column widths are remembered in this browser; the search text is not.
+- The [Scan & Tidy](#-scan--tidy-panel-tools-page) card sits below the table; the list refreshes when an operation finishes.
+
+## 💽 WebDAV
+
+Mount `https://your-server/webdav/<API_TOKEN>/` in rclone, Kodi, Infuse, a file manager or an SMB re-share. It is read-only and has `Movies/`, `TV Shows/` and, when enabled, `Files/` (the [unsorted files](#️-unsorted-files), one flat folder).
+- **File names** (Settings → WebDAV): **Telegram file names** (default, so variants of a title are easy to tell apart) or **Title - quality** (`Title (Year) - 1080p.mkv`). A video name without a video extension (split parts, zips) gets `.mkv`. Two files with the same name get ` [2]`, ` [3]`, … instead of one being hidden. Every file and folder name is cut to 250 bytes (extension kept) for SMB. Switching the style renames every video, so clients that already indexed the library may need a rescan.
+- **Sizes** are exact (`size_bytes`), so rclone no longer fails with `Content-Range … does not match expected size`. Files indexed before the port only have the rounded size until you run the [one-time backfill](#️-backfill-file-sizes-and-post-dates-optional-one-time).
+- **Dates:** a video's modified and created dates are its Telegram post date (titles indexed before the port use the title's last update until the backfill runs); unsorted files use their post date; folders take the newest date of the files inside. `Last-Modified` is also sent on `HEAD` and `GET`.
+- **Folder dates** (Settings → WebDAV): movie and show folders show either their **newest file's Telegram post date** (default; sorts by how new the content is) or **when the title last changed** on this server (its `updated_on`; sorts like Stremio's Latest). Example: scanning a channel today whose files were posted in 2023 keeps those folders at 2023 with the default, but dates them all today with the second option; there, adding or deleting a file, applying a metadata rescan or editing a file's caption also moves the folder, while saving details on the Edit page doesn't. Season folders and files keep their post dates either way. Switching changes every folder date (date-sorted listings reorder; caching clients may need a refresh). Both choices are computed from data the listing already loads, with no extra database or Telegram calls.
+- **NFO files** (Kodi / Jellyfin metadata) are hidden unless **Show NFO files** is on. **Show unsorted files** (on by default) controls `Files/`. Both apply on the next request; a file-name switch rebuilds the listing on the next request too.
+
 ---
 
 # 🏷️ Fixing Wrong Metadata
@@ -594,6 +669,8 @@ If a title gets matched incorrectly (wrong poster/name) or has no details, fix i
 2. Click **Scan / Rescan Metadata**, search the correct title — by **name**, or by pasting an **IMDb**/**TMDB** id or link — pick the right result, and apply.
 
 ✅ The catalog and posters refresh instantly.
+
+> 🏷️ **Unreleased titles:** when a file has an IMDb link but IMDb only has a placeholder for it ("Untitled … Project", "TBA" or no title, with no rating or genres), the server uses TMDb's record for the same IMDb id instead. Titles indexed before this change keep the placeholder until you rescan them with one of the methods above.
 
 ---
 
@@ -613,8 +690,128 @@ Everything here is on the **Settings** page (`/admin/settings`) — no terminal 
 - The **same Restart button also updates**: it pulls the newest code from the **Upstream Repo / Branch** you set in Settings, then restarts.
 - So to update: make sure *Upstream Repo* = `https://github.com/weebzone/Telegram-Stremio` (and branch, e.g. `master`) in Settings → click **Restart**. Done. 🎉
 
+### 🗓️ Backfill file sizes and post dates (optional, one-time)
+Every new file entry stores its exact size (`size_bytes`) and its Telegram post time (`created_on`, `updated_on`, naive UTC). Entries indexed before this existed have them empty. To fill them, run this once from the repo root (with `config.env` in place):
+
+```bash
+uv run python -m Backend.fork_ext.scripts.backfill_telegram_metadata
+```
+
+It never runs automatically, only touches entries without `created_on`, and is safe to rerun. It ends by logging how many entries were filled, could not be read (deleted message, bad id), and remain empty.
+
+### 🏷️ Re-derive unsorted file names from captions (optional, one-time)
+Unsorted files now take their name from the caption line that names the file (e.g. `My.Show.S01E01.mkv`). Entries stored before that keep the raw Telegram name. To fix them, run `uv run python -m Backend.fork_ext.scripts.backfill_unsorted_filenames` once from the repo root (with `config.env` in place). It only needs the database, can run while the app is up, and is safe to rerun; it logs every renamed file and ends with checked, updated, unchanged and error counts.
+
+### 🔁 Convert forwarded files to copies (optional, one-time)
+Files forwarded into an auth channel from another channel or group stay tied to that origin chat; if the origin disappears, so do they. This script re-posts each one in the same channel without the forward header, points every stored reference (movies, TV episodes, split parts, unsorted files, subtitles, stage mappings) at the copy, and deletes the original. **Stop the app first**, then run from the repo root:
+
+```bash
+uv run python -m Backend.fork_ext.scripts.convert_forwards_to_copies                     # dry run: lists candidates
+uv run python -m Backend.fork_ext.scripts.convert_forwards_to_copies --apply --limit 1   # try one
+uv run python -m Backend.fork_ext.scripts.convert_forwards_to_copies --apply             # all
+```
+
+- Even a dry run posts and deletes one silent probe message per channel to find the newest message id (`--max-id N` skips it, single auth channel only).
+- Options: `--limit N` (total conversion attempts, 0 = all), `--delay S` (seconds between conversions, default 3), `--user-delete` (below).
+- The bot must be an admin of every auth channel with **post and delete** rights.
+- Telegram doesn't let bots delete channel messages older than **48 hours**. Those originals are kept (and never re-indexed by scans) unless you add `--user-delete`: the script then logs into your own Telegram account (phone, code, 2FA) and deletes them as you. Your account must be the channel owner or an admin with delete rights.
+- ⚠️ `--user-delete` saves `convert_user.session` in the current directory. It is a **full login to your account**: delete it and end the session (Settings → Devices) when done. It is git- and docker-ignored.
+- An interrupted run can be started again; progress is kept in `tracking.forward_conversions`, so a file that already has a valid copy is not copied again. Rarely, a crash right after a copy, before it is recorded, leaves one extra unindexed copy in the channel.
+
+### 🤖 Bot commands: `/scan_files`, `/tidy` and `/ops`
+Three owner-only commands (private chat with the bot; anyone else gets no reply) appear in the bot's menu after `/start`:
+
+- **`/scan_files`** — indexes files the bot missed. Pick a channel (the stage channel, when on, is listed first as "(Stage)"; **🌐 All Channels** scans every one; with a single channel this step is skipped), then **📅 By Date Range** (last 24 hours, 7, 30 or 90 days, all time, or a custom range typed as `YYYY-MM-DD`, with `now` as the end) or **🔢 By Message Count** (100, 500, 1000, all, or a typed number). It runs the same scan as `POST /api/maintenance/scan`, so it is refused with "Send /ops to watch it" while another operation runs. The message then shows live progress with a **❌ Cancel** button and ends with a report (new movies, episodes and unsorted files, already indexed, skipped, errors). Starting `/scan_files` again makes the older menu's buttons expire.
+- **`/tidy`** — removes entries whose Telegram message is gone. Pick **📦 Both**, **🎬 Videos Only**, **📁 Unsorted Files Only** or, when a stage channel is on, **🗂 Stage Channel**. It runs the same tidy as `POST /api/maintenance/tidy`, so only one operation runs at a time: if a scan, tidy, DB check or cleanup is already running you get an alert ("Send /ops to watch it") and nothing starts. The message then shows live progress with a **❌ Cancel** button and ends with a summary (entries checked, removed, errors, time).
+- **`/ops`** — shows whatever operation is running, wherever it was started (web, Tools page or bot): scan, tidy, background bulk delete, DB check or duplicate cleanup, with the same counters the web shows. It updates every 2–3 seconds and has a **❌ Cancel** button (except for duplicate cleanup, which can't be stopped). A finished scan, tidy or bulk delete shows its report; otherwise (nothing has run, or the last DB check or duplicate cleanup has finished) it says "💤 No operation is running." A finished DB check reminds you to review and purge its dead entries on the Tools page.
+
+### 🧹 Scan & Tidy panel (Tools page)
+The **Tools** page has a **Scan & Tidy** card right below the Channel Scanner. It runs the same operations as the bot commands and the maintenance API below:
+
+- **Tidy:** pick **📦 Both** (default), **🎬 Videos Only**, **📁 Unsorted Files Only** or, when a stage channel is on, **🗂 Stage Channel**, then **Start Tidy**.
+- **Scan:** pick **All Channels** or one channel, then **Date Range** (last 24 hours, 7 days (default), 30 or 90 days, all time, or a custom start date with an optional end date) or **Message Count** (100, 500 (default), 1000, or a custom whole number from 1 to 10000), then **Start Scan**.
+- **Progress** appears in the card, live (Server-Sent Events): a bar, the fork's counters (items scanned, entries checked and removed for tidy; messages checked, new movies, episodes and unsorted files, already processed, skipped, failed metadata and stage copies for a scan) and the elapsed time. **Cancel** stops it; **Close** hides the finished result. A refused start ("Another operation is already running") or an error is shown in the card.
+- **Reload:** a scan, tidy or background bulk delete that is running when the page loads is shown again, wherever it was started. Cancelling a full scan from the Channel Scanner here pauses it; resume it from the Channel Scanner.
+
+The Channel Scanner card also shows **Stage copied** and **Stage copy failed** for the stage channel's pass.
+
+### 🧹 Maintenance API (scan & tidy)
+Scripts and other clients can start date/count scans and tidy runs over HTTP. Only one operation runs at a time (shared with the Tools page).
+
+**Access:** a logged-in admin session, **or** any valid API token from the **Tokens** page (`/admin/access`), sent as `Authorization: Bearer <token>` or, without that header, as `?token=<token>`. Every token can use every route. A missing token gets `401 {"detail": "Not authenticated"}`; an unknown or expired one gets `401 {"detail": "Invalid or expired API token"}`.
+
+| Route | What it does |
+|---|---|
+| `GET /api/maintenance/channels` | Auth channels, then the stage channel as `"<title> (Stage)"` with `"stage": true`: `{"channels": [{"id", "name"}], "count"}` |
+| `GET /api/maintenance/status` | Progress of the current or last operation, or `{"operation_type": null, "status": "idle"}` |
+| `GET /api/maintenance/status/stream` | The same progress as Server-Sent Events, once a second, until it ends |
+| `POST /api/maintenance/scan` | `{"channels": [...], "mode": "date" \| "count", "date_preset": "24h" \| "7d" \| "30d" \| "90d" \| "all" \| "custom", "start_date": "YYYY-MM-DD", "end_date": "YYYY-MM-DD", "limit": 500}`. All optional; no channels means all, the default is the last 7 days, and count mode defaults to 100 |
+| `POST /api/maintenance/tidy` | `{"target": "both" \| "videos" \| "unsorted" \| "stage"}` (default `both`) |
+| `POST /api/maintenance/cancel` | Cancels the running operation |
+| `POST /api/maintenance/reset` | Clears the shown result (refused while an operation runs) |
+
+Errors come back as HTTP 200 with `{"success": false, "error": "..."}`.
+
+```bash
+curl -X POST -H "Authorization: Bearer YOUR_TOKEN" -H "Content-Type: application/json" \
+  -d '{"mode": "count", "limit": 500}' https://your-server/api/maintenance/scan
+```
+
+### 🗂️ Unsorted files API
+Files from auth channels that didn't become movies or shows (archives, audio, documents, videos whose metadata lookup failed) are listed here. Same access rules as the Maintenance API.
+
+| Route | What it does |
+|---|---|
+| `GET /api/files_unsorted` | `?page=1&page_size=25&search=&media_type=&sort=created_on&order=desc`. `page_size` 0–200 (0 = every match), `search` (up to 200 characters) is a plain case-insensitive text match on the file name or caption, `media_type` is `archive`, `audio`, `document`, `video` or `other`, `sort` is `created_on`, `file_name`, `size_bytes`, `media_type` or `updated_on`. Unknown `sort`, `order` or `media_type` values fall back to the defaults. Returns `{"total_count", "total_pages", "current_page", "databases_checked", "files"}` |
+| `GET /api/files_unsorted/stats` | `{"total_files", "total_size_bytes", "by_media_type": {"<type>": {"count", "size_bytes"}}, "by_database": [{"db_index", "count"}]}` |
+| `GET /api/files_unsorted/{id}?db_index=N` | One file, or `404 {"detail": "File not found"}` |
+| `DELETE /api/files_unsorted/{id}?db_index=N` | Deletes the Telegram message, then the entry. If Telegram refuses (bots can't delete channel posts older than 48 hours), the entry is kept and you get `404 {"success": false, "detail": "File not found or delete failed"}` |
+| `POST /api/files_unsorted/bulk-delete` | `{"files": [{"id": "...", "db_index": 1}]}` → `{"success": true, "deleted", "failed", "total"}`. Add `?background=true` to run it as a background job instead (`{"success": true, "message": "Bulk delete started", "total"}`, or 409 while another operation runs); its progress shows in `GET /api/maintenance/status` as `"operation_type": "bulk_delete"` and `POST /api/maintenance/cancel` stops it after the current batch of 10 |
+
+Each file has a `streaming_url` (`/dl/<token>/<id>/<name>`, name percent-encoded and cut to 250 bytes like `file_name`) built with your token, or with a usable token from the Tokens page for an admin session; it is `null` when no token is usable. A background bulk delete is not resumed after a restart.
+
+### 🎬 Catalog API
+A plain JSON list of your movies and shows with a playable link per file, for scripts, sync tools and custom players. Same access rules as the Maintenance API: without the admin login you get 401 "Not authenticated", so scripts send `Authorization: Bearer <token>`, and a browser can add `&token=<token>` to the URL.
+
+| Route | What it does |
+|---|---|
+| `GET /api/media/listall` | Movies and shows: `?page=1&page_size=24&search=&genre=&compact=false` → `{"total_count", "total_pages", "databases_checked", "current_page", "movies", "tv_shows"}` |
+| `GET /api/media/list_movie` | The same, with `movies` only |
+| `GET /api/media/list_tv` | The same, with `tv_shows` only |
+| `GET /api/media/movie/{tmdb_id}/files` | `{"tmdb_id", "title", "telegram": [...]}`, or `404 {"detail": "Movie with tmdb_id N not found"}` |
+| `GET /api/media/tv/{tmdb_id}/files` | `{"tmdb_id", "title", "seasons": [...]}`, or `404 {"detail": "TV show with tmdb_id N not found"}` |
+
+- Newest first by `updated_on`. `page_size` has no upper limit; `page_size=0` streams every match as one JSON document (`{"movies": [...]}`, `{"tv_shows": [...]}` or both, no count keys). If the server hits an error mid-stream, the body ends without its closing brackets, so treat a body that fails to parse as a failed download. A page past the end returns empty lists.
+- `search` (up to 100 characters) is a plain case-insensitive text match on the title; `genre` (up to 50) must be one of the title's genres. `listall` pages movies and shows separately, so a page holds up to `page_size` of each.
+- `compact=true` returns only `_id, tmdb_id, imdb_id, db_index, title, description, rating, release_year, runtime, media_type, updated_on`, without files.
+- Every file entry gets `streaming_url` = `{scheme}://{host}/dl/<token>/<id>/video.mkv` (host from your request; token as for unsorted files, `null` when none is usable), a `name` cut to 250 bytes, and `size_bytes`, `created_on` and `updated_on` (`null` when unknown; a split file's `size_bytes` is the sum of its parts).
+
+```bash
+curl -H "Authorization: Bearer YOUR_TOKEN" "https://your-server/api/media/list_movie?page_size=0" > movies.json
+```
+
 ### ⚙️ Everything else
 All other options — TMDB key, Base URL, channels, subscriptions, proxy, extra databases, multi-token bots, replace mode, hide catalog, etc. — live on the **Settings** page and apply **instantly, without a restart**. That includes the **Telegram user session** for Global Search (**Settings → Telegram User Session**).
+
+### ⏱️ Benchmark streaming speed
+`bench/stream.py` measures one stream link the way a player sees it. Copy a link from the Edit or Files page (`…/dl/<token>/<id>/<name>`) and run it from any machine with Python 3, no install needed:
+
+```bash
+python3 bench/stream.py "https://your-server/dl/<token>/<id>/<name>"
+```
+
+Each round prints the open time, first byte and MB/s for the first 64 MB, then a seek to 25%, 50% and 75% of the file (8 MB each). Run it right after a restart: round 1 shows cold bots and round 2 warm ones. Options: `--rounds`, `--mb`, `--seek-mb`, `--parallel N` (N readers at once, like several viewers), `--timeout`, and `--json`. The token is masked in the output, but the bytes read count against that token's usage limits and show up in stream analytics.
+
+### 🧪 Running the tests
+From the repo root, install jsdom for the page-script tests once (Node 22.22+, 24.15+ or 26+), then run the suite in two time zones:
+
+```bash
+npm ci --prefix tests/js
+TZ=UTC uv run python -W error::RuntimeWarning -m unittest discover -s tests -t .
+TZ=Asia/Kolkata uv run python -W error::RuntimeWarning -m unittest discover -s tests -t .
+```
+
+Without `node` or `tests/js/node_modules`, the page-script tests are skipped with a reminder to run `npm ci --prefix tests/js`.
 
 ---
 
@@ -635,7 +832,7 @@ You can run your server in one of **two modes** — pick the one that fits you.
 
 Everything lives on **two web pages** (in the top menu):
 
-- 🔑 **Tokens** (`Admin → Tokens`) — the one place to create keys, set data limits, set expiry, link users, and manage access.
+- 🔑 **Tokens** (`Admin → Tokens`) — the one place to create keys, set data limits, set expiry, link users, and manage access. If no token exists when stream links are built for a logged-in admin, the server creates one admin token named **"Stream links (auto-created)"** (no limits, no expiry), linked to the owner when `OWNER_ID` is set; it is a normal token you can revoke here.
 - 🗓️ **Plans** (`Admin → Plans`) — your subscription plans and the list of paying members.
 
 > 💡 The **owner** (you) always has full access — your key never expires and you're never blocked.
@@ -740,6 +937,8 @@ nano config.env
 | `OWNER_ID` | ✅ | Your numeric Telegram user ID (from @userinfobot) |
 | `DATABASE` | ✅ | **Two** MongoDB URIs, separated by a comma |
 | `PORT` | ✅ | Web server port (keep `8000`) |
+| `STAGE_CHANNEL` | — | Optional [stage channel](#-stage-channel) id (`-100…`). Overrides and locks the Settings field when set; leave empty to set it in Settings |
+| `STAGE_DELETE_AFTER_COPY` | — | Optional: `true`/`1`/`yes` deletes each stage post after its copy is recorded. Overrides and locks the Settings toggle when set; leave empty to set it in Settings |
 
 **Example:**
 ```env
@@ -819,6 +1018,16 @@ Set the channel used for **hand-added / personal files** (these are *not* auto-i
 ### 🚑 Skip Channel
 Set **one** channel where files that fail to index are copied, each with a note describing what to fix. Files here are never indexed. Optionally enable **Delete original on metadata fail** (shown once a Skip Channel is set) to remove the failed file from the main channel after it's copied. See [Skip Channel](#-skip-channel).
 
+### 🎭 Stage Channel (optional)
+Set the **stage channel** id, **Delete stage post after copy**, and the **Target auth channel** its copies go into. A status line shows whether stage is on and, if not, why. Fields set in `config.env` (`STAGE_CHANNEL`, `STAGE_DELETE_AFTER_COPY`) are locked here. See [Stage Channel](#-stage-channel).
+
+### ▶️ External Players
+Tick the players that should get "Open in" buttons on file links (none by default). See [External Players](#️-external-players).
+The card and the file pages read `GET /api/external-players` (`{"players": [{"id", "name", "platform", "template", "enabled"}]}`), which needs the admin session.
+
+### 💽 WebDAV
+Optional Basic-auth username and password, **File names** (Telegram names or Title - quality; a warning shows when you change it), **Folder dates** (newest post date or when the title last changed, with examples and a warning on change), **Show NFO files** (off by default) and **Show unsorted files** (on by default). See [WebDAV](#-webdav).
+
 ### 🌐 Proxy (optional)
 Set an **HTTP Proxy URL** for outbound metadata/API requests, and optionally **show both** proxied and direct stream links.
 
@@ -827,6 +1036,18 @@ Your first two databases (from `config.env`) are **locked** as *Tracking* and *S
 
 ### 📨 Multi-Token Clients
 Add extra **bot tokens** for faster parallel streaming under heavy load. Create more bots with [@BotFather](https://t.me/BotFather), add them as **admins** in all your AUTH channels, then paste their tokens here. Applies immediately.
+
+**Bots per stream** sets how many bots share one file's chunks, for `/dl` links (movies, episodes, unsorted files, Download, Copy link) and WebDAV:
+- **Automatic** (default) keeps the built-in formula: 1 bot with up to 6 connected, 2 with 7–11, up to 5. The option shows the current value and the connected bot count.
+- **A fixed 1–20** (capped by the connected bots, or by a user's own bots) makes a single stream faster. Extra bots that aren't ready within 3 s are left out of that stream and finish connecting in the background. A bot that hits a FloodWait is skipped, also as a stream's first bot, until its wait ends, and its chunk moves to the next free bot at once. Split and ZIP files fetch that many chunks at once from one bot.
+
+A fixed value adds no total capacity: several streams at once share the same bots, and more bots per file means more FloodWait risk. Applies to the next stream, no restart needed. The value is saved as `stream_bots` (0 = Automatic); the option reads `GET /api/streaming/status` (`{"bots", "auto", "stream_bots", "warmup"}`), which needs the admin session.
+
+**Startup warm-up** controls how the server bots (StreamBot and the Multi-Token bots) open their media connections to Telegram's DCs 1, 2, 4 and 5:
+- **Automatic** (default) keeps the built-in behavior: every bot opens all four at once at startup, and a failure is silently dropped until the first stream needs that DC.
+- **Full** runs one background warmer that never delays startup or a stream. It goes one bot at a time, main bot first: it resolves the AUTH channels, then opens each missing DC. A FloodWait of 30 s or less is waited out and retried once; a longer one skips that DC until the wait ends. Other errors are retried after 1, 5 and 15 minutes, then given up. Every 30 s it fills in what is missing, so a bot added here is warm within 30 s. The log shows one line per bot that becomes ready and a summary; the option shows "6 of 7 bots warm, 2 DC sessions retrying".
+
+Switching applies at once and keeps open connections. Users' own bots and the Userbot always warm up as in Automatic. Saved as `bot_warmup` (`auto` or `full`).
 
 ### 🤖 Helper Bots
 Bots that copy files into users' own channels when they stream with **their own bots**. Add them as

@@ -1214,6 +1214,7 @@ document.addEventListener('DOMContentLoaded', sessLoadStatus);
                 onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('multi_tokens')}">
             <button class="add-btn" onclick="addItem('multi_tokens')">+ Add Token</button>
         </div>
+        {% include "fork_ext/stream_settings.html" %}
     </div>
 
     <!-- ── Helper Bots ─────────────────────────────────────────────────── -->
