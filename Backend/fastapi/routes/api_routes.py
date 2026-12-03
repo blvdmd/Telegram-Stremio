@@ -5,6 +5,7 @@ import os
 import random
 import secrets
 import shutil
+import sys
 from datetime import datetime
 from time import time
 
@@ -2525,8 +2526,18 @@ async def _perform_restart(delay: float = 1.0) -> None:
     if not uv_path:
         LOGGER.error("Restart aborted: uv not found in PATH.")
         return
+    try:
+        sync = await asyncio.create_subprocess_exec(uv_path, "sync", "--inexact")
+        code = await sync.wait()
+    except Exception as e:
+        LOGGER.error(f"Restart aborted: uv sync failed: {e}")
+        return
+    if code != 0:
+        LOGGER.error(f"Restart aborted: uv sync exited with code {code}.")
+        return
     LOGGER.info("Web-triggered restart: re-executing app...")
-    os.execl(uv_path, uv_path, "run", "-m", "Backend")
+    # Exec Python directly; `uv run` would stay resident as a parent process.
+    os.execl(sys.executable, sys.executable, "-m", "Backend")
 
 
 #----- Trigger a restart from the web (was /restart)

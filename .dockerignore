@@ -1,3 +1,68 @@
+# Git directory
+.git/
+
+# Python cache
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+**/*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Documentation and samples
+*.md
+**/*.md
+docs/
+LICENSE
+sample_*
+
+# Environment files (mounted at runtime)
+*.env
+config.env
+
+# Telegram login sessions (convert_forwards_to_copies --user-delete)
+**/*.session*
+
+# Docker files (not needed inside container)
+.dockerignore
+Dockerfile
+docker-compose.yaml
+heroku.yml
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Git files
+.gitignore
+.gitattributes
+
+# Build artifacts
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Logs
+*.log
+log.txt
+
+# Dev-only content (agent tooling, planning docs, tests, benchmarks)
+.agents/
+.cursor/
+_bmad/
+_bmad-output/
+tests/
+bench/
+bump-version.py
 assets/
-*.session*
 **/node_modules
