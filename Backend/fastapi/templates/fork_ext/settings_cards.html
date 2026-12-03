@@ -45,6 +45,33 @@
         <div id="external_players_list" style="display:grid;gap:0.75rem"></div>
     </div>
 
+    <!-- ── Library display (fork_ext, TVC) ──────────────────────────────── -->
+    <div class="settings-card" id="fork-library-card">
+        <h2><i class="fa-solid fa-list-check"></i> Library Display</h2>
+        <label class="toggle-wrap">
+            <input type="checkbox" class="toggle-input" id="episode_completeness" {% if settings.episode_completeness is sameas true %}checked{% endif %}>
+            <span class="toggle-track"></span>
+            <span class="toggle-label">
+                <strong>Show episode completeness</strong>
+                <span style="color:var(--text-sec);font-size:0.8rem;display:block">
+                    Marks complete seasons and seasons with missing episodes on a TV show's Edit page. Episode counts come from TMDB, asked only when you open the show.
+                </span>
+            </span>
+        </label>
+        <label class="s-label" for="completeness_layout" style="margin-top:1.25rem">MISSING EPISODES</label>
+        <select id="completeness_layout" class="s-input">
+            <option value="rows" {% if settings.completeness_layout not in ('note', 'both') %}selected{% endif %}>Amber placeholder rows in the episode list (default)</option>
+            <option value="note" {% if settings.completeness_layout == 'note' %}selected{% endif %}>One note in the season header</option>
+            <option value="both" {% if settings.completeness_layout == 'both' %}selected{% endif %}>Both</option>
+        </select>
+        <label class="s-label" for="edit_open_tab" style="margin-top:1.25rem">OPEN TITLES ON</label>
+        <select id="edit_open_tab" class="s-input">
+            <option value="details" {% if settings.edit_open_tab != 'content' %}selected{% endif %}>Details tab (default)</option>
+            <option value="content" {% if settings.edit_open_tab == 'content' %}selected{% endif %}>Content tab (episodes and files)</option>
+        </select>
+        <p style="color:var(--text-sec);font-size:0.8rem;margin-top:0.4rem">Which tab a movie or show's Edit page shows first. A link that names a tab (like <code>#subtitles</code>) still opens that tab.</p>
+    </div>
+
 <script>
 /* fork_ext cards: filled with textContent / .value only, so nothing needs escaping. */
 const forkCards = { stage: null, players: null, streaming: null };
@@ -68,6 +95,11 @@ function forkSettingsPayload() {
         p.webdav_folder_dates = document.getElementById('webdav_folder_dates').value;
         p.webdav_nfo = document.getElementById('webdav_nfo').checked;
         p.webdav_files = document.getElementById('webdav_files').checked;
+    }
+    if (document.getElementById('episode_completeness')) {
+        p.episode_completeness = document.getElementById('episode_completeness').checked;
+        p.completeness_layout = document.getElementById('completeness_layout').value;
+        p.edit_open_tab = document.getElementById('edit_open_tab').value;
     }
     if (forkCards.streaming) {
         p.stream_bots = Number(document.getElementById('stream_bots').value);
@@ -164,7 +196,36 @@ async function forkSettingsRefresh() {
         const res = await fetch('/api/streaming/status');
         if (res.ok) { forkCards.streaming = await res.json(); forkFillStreaming(forkCards.streaming); }
     } catch (e) { console.error(e); }
+    forkUnsaved.mark();
 }
+
+/* fork_ext unsaved-changes guard (SET-UNSAVED): warn before leaving Settings with edits that were never saved. */
+const forkUnsaved = (() => {
+    // Helpers that aren't settings: list "add" boxes, Telegram login, live-log toggle, formatter preset picker and preview.
+    const SKIP = '[type="file"], [id$="_new"], [id^="sess-"], #log-live-toggle, #formatter_copy, #formatter_sample';
+    let saved = null;
+    let leaving = false;
+    const FIELDS = ['input', 'select', 'textarea', '[data-list]'].map(s => `#settings-root ${s}`).join(', ');
+    const state = () => JSON.stringify([...document.querySelectorAll(FIELDS)]
+        .filter(el => !el.disabled && !el.matches(SKIP))
+        .map(el => el.type === 'checkbox' || el.type === 'radio' ? el.checked
+            : el.dataset.id || ('value' in el ? el.value : el.textContent.trim())));
+    const dirty = () => saved !== null && state() !== saved;
+
+    window.addEventListener('beforeunload', e => {
+        if (!leaving && dirty()) { e.preventDefault(); e.returnValue = ''; }
+    });
+    // beforeunload alone misses iOS Safari, so in-app links ask too.
+    document.addEventListener('click', e => {
+        const a = e.target.closest?.('a[href]');
+        if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || a.target === '_blank' || a.hasAttribute('download')) return;
+        const url = new URL(a.href, location.href);
+        if (url.origin !== location.origin || url.href.split('#')[0] === location.href.split('#')[0] || !dirty()) return;
+        if (confirm('You have unsaved settings. Leave without saving?')) leaving = true;
+        else e.preventDefault();
+    }, true);
+    return { mark() { saved = state(); leaving = false; }, dirty };
+})();
 
 window.addEventListener('DOMContentLoaded', forkSettingsRefresh);
 </script>

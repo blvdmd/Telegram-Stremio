@@ -10,6 +10,7 @@ from Backend.config import Telegram
 from Backend.fastapi.security.credentials import get_current_user, is_authenticated, require_auth, revoke_session, verify_credentials
 from Backend.fastapi.themes import get_all_themes, get_theme, theme_key
 from Backend.fork_ext.api.links import link_token
+from Backend.fork_ext.edit_tab import open_tab
 from Backend.helper.analytics import client_ip_from, get_activity_overview
 from Backend.helper.bounded import BoundedDict
 from Backend.helper.custom_dl import ACTIVE_STREAMS, RECENT_STREAMS
@@ -199,6 +200,7 @@ async def edit_media_page(request: Request, tmdb_id: int, db_index: int, media_t
         "media_type": media_type,
         "media_details": media_details,
         "api_token": await link_token(None),
+        "open_tab": open_tab(),
     })
     return templates.TemplateResponse("media_edit.html", ctx)
 

@@ -2,6 +2,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from Backend.fork_ext.api.catalog import router as catalog_router
+from Backend.fork_ext.api.completeness import router as completeness_router
 from Backend.fork_ext.api.maintenance import router as maintenance_router
 from Backend.fork_ext.api.pages import router as pages_router
 from Backend.fork_ext.api.settings import router as settings_router
@@ -17,6 +18,7 @@ router.include_router(unsorted_router)
 router.include_router(catalog_router)
 router.include_router(settings_router)
 router.include_router(pages_router)
+router.include_router(completeness_router)
 
 
 #----- Deleted or media-less message behind a stream id (raised before any bytes are sent)

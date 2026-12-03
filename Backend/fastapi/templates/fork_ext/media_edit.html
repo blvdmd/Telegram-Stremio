@@ -82,3 +82,135 @@
     });
 })();
 </script>
+<style>
+  /* fork_ext episode completeness (TVC) */
+  .tvc-dot { display: inline-grid; place-items: center; width: 16px; height: 16px; margin-left: .4rem; border-radius: 50%; color: #fff; font-size: 9px; font-style: normal; font-weight: 700; vertical-align: -3px; }
+  .tvc-dot.complete { background: var(--ok); }
+  .tvc-dot.missing { background: var(--warn); }
+  .tvc-dot.unknown { background: var(--text-sec); }
+  .tvc-chip { display: inline-flex; align-items: center; gap: .35rem; margin-left: .6rem; padding: .12rem .6rem; border-radius: 9999px; font-size: .74rem; font-weight: 600; vertical-align: middle; }
+  .tvc-chip.complete { color: var(--ok); background: color-mix(in srgb, var(--ok) 15%, transparent); }
+  .tvc-chip.missing { color: var(--warn); background: color-mix(in srgb, var(--warn) 15%, transparent); }
+  .tvc-chip.unknown { color: var(--text-sec); background: color-mix(in srgb, var(--text-sec) 15%, transparent); }
+  .tvc-note { display: flex; align-items: center; gap: .55rem; margin: .8rem 0 .2rem; padding: .6rem .85rem; border-radius: var(--radius-sm); font-size: .86rem; color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+  .ep.tvc-miss { margin: .5rem 0; padding: .9rem; border: 1px dashed color-mix(in srgb, var(--warn) 65%, transparent); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--warn) 7%, transparent); }
+  .ep.tvc-miss .ep-thumb { background: transparent; border: 1px dashed color-mix(in srgb, var(--warn) 65%, transparent); }
+  .ep.tvc-miss .ep-fallback, .ep.tvc-miss .ep-title { color: var(--warn); }
+  .ep.tvc-miss .ep-title { font-style: italic; }
+</style>
+<script>
+/* fork_ext episode completeness (TVC): marks from /api/completeness; text goes in via textContent only. */
+(() => {
+    const tabs = document.getElementById('season-tabs');
+    const list = document.getElementById('season-list');
+    if (!tabs || !list) return;
+    const el = (tag, cls, text) => {
+        const e = document.createElement(tag);
+        if (cls) e.className = cls;
+        if (text != null) e.textContent = text;
+        return e;
+    };
+    const icon = name => el('i', `fa-solid ${name}`);
+    const pad = n => String(n).padStart(2, '0');
+    const CHIP = {
+        complete: s => [`Complete · ${s.expected} of ${s.expected}`, 'fa-circle-check'],
+        missing: s => [`${s.missing.length} missing · ${s.have} of ${s.expected}`, 'fa-triangle-exclamation'],
+        unknown: () => ['Unknown · TMDB has no episode list', null],
+    };
+    let seasons = {};
+
+    function decorateTabs() {
+        for (const tab of tabs.querySelectorAll('[data-season-tab]')) {
+            const s = seasons[tab.dataset.seasonTab];
+            if (!s || !CHIP[s.state] || tab.querySelector('.tvc-dot')) continue;
+            const dot = el('i', `tvc-dot ${s.state}`);
+            if (s.state === 'unknown') {
+                dot.textContent = '?';
+                dot.title = 'TMDB has no episode list';
+            } else {
+                dot.append(icon(s.state === 'complete' ? 'fa-check' : 'fa-exclamation'));
+                dot.title = s.state === 'complete' ? `All ${s.expected} episodes` : `${s.missing.length} missing`;
+            }
+            if (s.state === 'missing') tab.querySelector('span').textContent = `${s.have} / ${s.expected}`;
+            tab.append(dot);
+        }
+    }
+
+    function placeholder(season, m) {
+        const row = el('article', 'ep tvc-miss');
+        const top = el('div', 'ep-top');
+        const thumb = el('div', 'ep-thumb');
+        thumb.append(el('span', 'ep-fallback', `E${m.episode}`));
+        const info = el('div', 'ep-info');
+        const title = m.parts ? `Episode ${m.episode} — part ${m.parts.join(', ')} missing` : `Episode ${m.episode} — missing`;
+        info.append(el('h5', 'ep-title', title), el('p', 'ep-meta', `S${pad(season)}E${pad(m.episode)} · not in your library`));
+        top.append(thumb, info);
+        row.append(top);
+        return row;
+    }
+
+    function decorateSeason(block, s, layout) {
+        const h4 = block.querySelector('.season-head h4');
+        if (!CHIP[s.state] || !h4) return;
+        const [text, iconName] = CHIP[s.state](s);
+        const chip = el('span', `tvc-chip ${s.state}`);
+        chip.append(el('span', 'sr-only', ', '));  // screen readers otherwise hear "Season 111 missing"
+        if (iconName) chip.append(icon(iconName));
+        chip.append(text);
+        h4.append(chip);
+        const eps = block.querySelector('[data-episodes]');
+        if (s.state !== 'missing' || !eps) return;
+        if (layout !== 'rows') {
+            const note = el('div', 'tvc-note');
+            note.append(icon('fa-triangle-exclamation'), el('span', '', `Missing: ${s.missing.map(m => `E${m.episode}${m.parts ? ` (Part ${m.parts.join(', ')})` : ''}`).join(', ')}`));
+            eps.before(note);
+        }
+        if (layout === 'note') return;
+        const season = block.dataset.season;
+        for (const m of s.missing) {
+            const row = placeholder(season, m);
+            const own = eps.querySelector(`[data-episode-block][data-episode="${m.episode}"]`);
+            const next = [...eps.querySelectorAll('[data-episode-block]')].find(b => Number(b.dataset.episode) > m.episode);
+            if (own) own.after(row);
+            else if (next) next.before(row);
+            else eps.append(row);
+        }
+    }
+
+    const OWN = '.tvc-chip, .tvc-note, .tvc-miss';
+    let reload = null;
+
+    function load() {
+        reload = null;
+        return fetch('/api/completeness/tv/{{ tmdb_id|int }}?db_index={{ db_index|int }}')
+            .then(res => res.ok ? res.json() : null)
+            .then(d => {
+                document.querySelectorAll(`${OWN}, .tvc-dot`).forEach(e => e.remove());
+                seasons = (d && d.enabled && d.seasons) || {};
+                if (!d || !d.enabled) return;
+                for (const block of list.querySelectorAll('[data-season-block]')) {
+                    if (seasons[block.dataset.season]) decorateSeason(block, seasons[block.dataset.season], d.layout);
+                }
+                decorateTabs();
+            })
+            .catch(e => console.error(e));
+    }
+
+    new MutationObserver(decorateTabs).observe(tabs, { childList: true });
+    // An in-page episode or file delete makes the marks stale: fetch them again once the edits settle.
+    new MutationObserver(records => {
+        const upstreamRemoval = records.some(r => [...r.removedNodes].some(n => n.nodeType === 1 && !n.matches(OWN)));
+        if (upstreamRemoval && Object.keys(seasons).length) {
+            clearTimeout(reload);
+            reload = setTimeout(load, 300);
+        }
+    }).observe(list, { childList: true, subtree: true });
+    load();
+})();
+</script>
+{% if open_tab == 'content' %}
+<script>
+/* fork_ext EDT: Settings → Open titles on → Content. Runs as soon as it's parsed (not on DOMContentLoaded) to keep Details from flashing; a #tab in the link still wins. */
+if (!location.hash && document.querySelector('[data-panel="content"]')) switchEditTab('content', false);
+</script>
+{% endif %}
