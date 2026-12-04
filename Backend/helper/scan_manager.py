@@ -362,6 +362,8 @@ class ScanManager:
         if stage:
             s["current_channel_name"] += " (Stage)"
 
+        if s["current_channel"] != ch_key:  # the last channel's position would skew progress until the first batch
+            s["current_id"] = s["current_target_id"] = 0
         s["current_channel"] = ch_key
 
         last_id = await self._probe_last_message_id(client, chat_id)
@@ -398,6 +400,7 @@ class ScanManager:
         s["current_target_id"] = last_id if use_probe else 0
 
         current = int(cursors.get(str(ch_key), 1) or 1)
+        s["current_id"] = current
         LOGGER.info(
             f"[ScanManager] Scanning {s['current_channel_name']} ({chat_id}) from id {current}"
             + (f" up to {last_id} (probe)" if use_probe else " (heuristic mode — probe unavailable)")

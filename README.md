@@ -614,6 +614,7 @@ The card reads `GET /api/stage/status` (on or off with the reason, channel id an
 
 - **Media → Movies / TV shows** (`/media/manage`): each card shows a badge for its best quality (4K, 2K, 1080p, 720p or 480p; `4K` and `UHD` labels count as 4K), a count per quality (e.g. `4K: 1`, `1080p: 2`; TV counts files, not episodes) and, on hover, the full breakdown including **Other** for files below 480p or without a quality.
 - **Edit** (`/media/edit`): files are listed best quality first (2160p, 1440p, 1080p, …). Each file shows its stream URL in a read-only field, a **Download** link and one **Open in …** link per enabled [external player](#️-external-players). These links and **Copy link** use the same token: the oldest usable token on the Tokens page (owner-linked first), or the auto-created "Stream links" token when none exists. If tokens exist but none is usable, the page shows "Create or renew an API token on the Tokens page" instead of the links.
+- **Episode completeness** (Settings → Library Display, off by default): on a TV show's Edit page each season tab gets a green check when every episode TMDB lists is in the library, an amber mark with `have / expected` when some are missing, or a grey `?` when TMDB has no episode list (custom titles, no match). Missing episodes show as amber placeholder rows in the list, one "Missing: E11, E13" note in the season header, or both (your choice). Seasons still airing get no mark, Specials are ignored, and episodes that exist only inside a combined file count as missing. A split episode counts as missing when a middle part is absent (a missing *last* part can't be detected, since file names carry no part total). TMDB is only called when you open a show's Edit page, and the result is cached for 6 hours, so revisits make no call; the TV list never calls it.
 - Old fork links still work: `/play?media_type=tv` opens the Media page and `/play/files?tmdb_id=…&db_index=…&media_type=…` opens that title's Edit page (both ask for the admin login).
 
 ## ▶️ External Players
@@ -730,10 +731,10 @@ The **Tools** page has a **Scan & Tidy** card right below the Channel Scanner. I
 
 - **Tidy:** pick **📦 Both** (default), **🎬 Videos Only**, **📁 Unsorted Files Only** or, when a stage channel is on, **🗂 Stage Channel**, then **Start Tidy**.
 - **Scan:** pick **All Channels** or one channel, then **Date Range** (last 24 hours, 7 days (default), 30 or 90 days, all time, or a custom start date with an optional end date) or **Message Count** (100, 500 (default), 1000, or a custom whole number from 1 to 10000), then **Start Scan**.
-- **Progress** appears in the card, live (Server-Sent Events): a bar, the fork's counters (items scanned, entries checked and removed for tidy; messages checked, new movies, episodes and unsorted files, already processed, skipped, failed metadata and stage copies for a scan) and the elapsed time. **Cancel** stops it; **Close** hides the finished result. A refused start ("Another operation is already running") or an error is shown in the card.
+- **Progress** appears in the card, live (Server-Sent Events): a bar, the fork's counters (items scanned, entries checked and removed for tidy; messages checked, new movies, episodes and unsorted files, already processed, skipped, failed metadata and stage copies for a scan) and the elapsed time. A running scan shows a real percentage and a **Progress** row such as `42% · channel 1 of 2 · message 4,200 of 9,800` (the bot's progress message shows the same bar). It is measured by message id, from the start of the range to the channel's newest message found at that channel's start, so deleted messages count as done; with several channels, each channel is an equal share of the bar, so it moves unevenly when the channels differ in size. "Last N messages" scans keep the messages-checked-of-N bar, and a channel whose newest message can't be found shows the moving stripe. **Cancel** stops it; **Close** hides the finished result. A refused start ("Another operation is already running") or an error is shown in the card.
 - **Reload:** a scan, tidy or background bulk delete that is running when the page loads is shown again, wherever it was started. Cancelling a full scan from the Channel Scanner here pauses it; resume it from the Channel Scanner.
 
-The Channel Scanner card also shows **Stage copied** and **Stage copy failed** for the stage channel's pass.
+The Channel Scanner card also shows **Stage copied** and **Stage copy failed** for the stage channel's pass. In the scan summary (panel and bot), stage posts that were copied to AUTH on an earlier run are listed under **Already processed** as **Already copied to AUTH**: they are indexed through their AUTH copies, so they count as neither Videos nor Unsorted.
 
 ### 🧹 Maintenance API (scan & tidy)
 Scripts and other clients can start date/count scans and tidy runs over HTTP. Only one operation runs at a time (shared with the Tools page).
@@ -800,7 +801,7 @@ All other options — TMDB key, Base URL, channels, subscriptions, proxy, extra 
 python3 bench/stream.py "https://your-server/dl/<token>/<id>/<name>"
 ```
 
-Each round prints the open time, first byte and MB/s for the first 64 MB, then a seek to 25%, 50% and 75% of the file (8 MB each). Run it right after a restart: round 1 shows cold bots and round 2 warm ones. Options: `--rounds`, `--mb`, `--seek-mb`, `--parallel N` (N readers at once, like several viewers), `--timeout`, and `--json`. The token is masked in the output, but the bytes read count against that token's usage limits and show up in stream analytics.
+It shows a progress line as each read finishes and prints the results table at the end. Each round measures the open time, first byte and MB/s for the first 64 MB, then a seek to 25%, 50% and 75% of the file (8 MB each). Run it right after a restart: round 1 shows cold bots and round 2 warm ones. Options: `--rounds`, `--mb`, `--seek-mb`, `--parallel N` (N readers at once, like several viewers), `--timeout`, and `--json`. The token is masked in the output, but the bytes read count against that token's usage limits and show up in stream analytics.
 
 ### 🧪 Running the tests
 From the repo root, install jsdom for the page-script tests once (Node 22.22+, 24.15+ or 26+), then run the suite in two time zones:
@@ -1025,6 +1026,9 @@ Set the **stage channel** id, **Delete stage post after copy**, and the **Target
 Tick the players that should get "Open in" buttons on file links (none by default). See [External Players](#️-external-players).
 The card and the file pages read `GET /api/external-players` (`{"players": [{"id", "name", "platform", "template", "enabled"}]}`), which needs the admin session.
 
+### 📋 Library Display
+**Show episode completeness** (off by default) and **Missing episodes**: amber placeholder rows (default), one note in the season header, or both. See [Media pages](#️-media-pages). The Edit page reads `GET /api/completeness/tv/{tmdb_id}?db_index=`, which needs the admin session. **Open titles on**: Details (default) or Content, the tab a movie or show's Edit page opens on; a link with a tab in it (`…#subtitles`) still opens that tab.
+
 ### 💽 WebDAV
 Optional Basic-auth username and password, **File names** (Telegram names or Title - quality; a warning shows when you change it), **Folder dates** (newest post date or when the title last changed, with examples and a warning on change), **Show NFO files** (off by default) and **Show unsorted files** (on by default). See [WebDAV](#-webdav).
 
@@ -1054,7 +1058,7 @@ Bots that copy files into users' own channels when they stream with **their own 
 **admins** in all your AUTH channels, then paste their tokens here. Users can add their own bots only
 while at least one helper bot is set. See [Users' own bots](#-users-own-bots--per-user-cloudflare).
 
-> ✅ Click **Save Settings** when done — you're live!
+> ✅ Click **Save Settings** when done — you're live! Leaving the page (a menu link, reload or closing the tab) with unsaved changes asks first.
 
 ---
 
@@ -1113,9 +1117,11 @@ Your server runs at ➡️ `http://<your-vps-ip>:8000`
 
 ```bash
 docker build -t telegram-stremio .
-docker run -d -p 8000:8000 telegram-stremio
+docker run -d -p 8000:8000 -v "$PWD/config.env:/app/config.env" telegram-stremio
 ```
 Your server runs at ➡️ `http://<your-vps-ip>:8000`
+
+**About the image:** two stages, so compilers stay out of the final image. Dependencies come from the committed `uv.lock` (the build fails if it is stale) without dev packages, and the app runs as root via the venv's Python directly (no `uv run` parent). `.dockerignore` keeps out `.git`, `config.env`, Telegram `*.session` files, logs, tests, docs and dev tooling. `config.env` is no longer baked into the image: mount it (as above and in Compose) or pass the variables with `-e`.
 
 ### 3️⃣ Step 3: Add a Domain (recommended)
 

@@ -205,9 +205,10 @@
                     : kind === 'bulk_delete' ? 'Bulk Delete' : 'Scan for Files';
         
                 const bar = $('fmp-bar');
-                let pct = done ? 100 : total > 0 ? Math.round(100 * (s.processed_items || 0) / total) : 0;
-                if (!done && kind === 'scan') pct = Math.min(95, pct);
-                bar.classList.toggle('indeterminate', !done && total <= 0);
+                const known = total > 0 || s.percent != null;
+                let pct = done ? 100 : total > 0 ? Math.round(100 * (s.processed_items || 0) / total) : s.percent || 0;
+                if (!done && kind === 'scan' && total > 0) pct = Math.min(95, pct);
+                bar.classList.toggle('indeterminate', !done && !known);
                 bar.style.width = Math.min(100, pct) + '%';
         
                 const rows = [];
@@ -231,6 +232,7 @@
                 } else {
                     row('📡 Channel', s.channel_name || '—');
                     row('📅 Mode', s.mode_label || 'Full scan');
+                    if (s.position) row('📍 Progress', s.position);
                     row('📊 Messages checked', n(s.checked));
                     row('📁 New files added', n((s.movies_added || 0) + (s.tv_added || 0) + (s.unsorted_added || 0)));
                     row('├─ 🎬 Movies', n(s.movies_added), true);
@@ -238,7 +240,8 @@
                     row('└─ 📁 Unsorted', n(s.unsorted_added), true);
                     row('⏭️ Already processed', n(s.already_processed));
                     row('├─ 🎬 Videos', n(s.already_processed_videos), true);
-                    row('└─ 📁 Unsorted', n(s.already_processed_unsorted), true);
+                    row(`${s.already_processed_stage > 0 ? '├' : '└'}─ 📁 Unsorted`, n(s.already_processed_unsorted), true);
+                    if (s.already_processed_stage > 0) row('└─ 🗂 Already copied to AUTH', n(s.already_processed_stage), true);
                     row('🚫 Skipped (no media or file)', n(s.skipped_no_file));
                     row('⚠️ Failed metadata, moved to unsorted', n(s.failed_metadata));
                     if (s.stage_copied > 0) row('🗂 Stage copied', n(s.stage_copied));

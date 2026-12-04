@@ -11,7 +11,7 @@ from Backend.helper.scan_manager import scan_manager
 COUNTER_KEYS = (
     "total_items", "processed_items", "checked", "removed", "videos_removed", "unsorted_removed",
     "movies_added", "tv_added", "unsorted_added", "already_processed", "already_processed_videos",
-    "already_processed_unsorted", "skipped_no_file", "failed_metadata", "errors",
+    "already_processed_unsorted", "already_processed_stage", "skipped_no_file", "failed_metadata", "errors",
     "stage_copied", "stage_copy_failed", "stage_dead_copied", "stage_dead_lost",
 )
 SHOWN_STATUSES = ("running", "completed", "cancelled", "error")
@@ -31,9 +31,32 @@ def _progress(kind: str, status: str, started_at: float, finished_at: float, **v
     """The ★ progress object (MNT-08), keys in the fork's order."""
     elapsed = max(0.0, float((finished_at or time.time()) - started_at)) if started_at else 0.0
     p = {"operation_type": kind, "status": status, "current_step": "", **dict.fromkeys(COUNTER_KEYS, 0),
-         "elapsed_seconds": elapsed, "channel_name": "", "mode_label": "", "tidy_target": "", "error_message": ""}
+         "elapsed_seconds": elapsed, "channel_name": "", "mode_label": "", "tidy_target": "", "error_message": "",
+         "percent": None, "position": ""}
     p.update(values)
     return p
+
+
+def _scan_position(st: Dict[str, Any]) -> Tuple[Optional[int], str]:
+    """Overall progress by message id: (channels finished + share of the current one) / channels.
+
+    A channel's end is only known once its probe ran, so a big later channel makes the bar move unevenly.
+    """
+    n = len(st["selected_channels"])
+    if not n:
+        return None, ""
+    done = max(0, min(n, n - len(st["pending"])))
+    cur, target = int(st["current_id"] or 0), int(st["current_target_id"] or 0)
+    if st["pending"][:1] != [st["current_channel"]]:  # finished channel popped; the next hasn't cleared its position
+        cur = target = 0
+    if cur and not target:  # no probe: this channel's end is unknown
+        return None, ""
+    first = int(st["current_window_start"] or 0) or 1
+    span = max(1, target - first + 1)
+    at = max(0, min(span, cur - first)) if target else 0
+    percent = min(99, round(100 * (done + at / span) / n))  # 100% only once the scan has ended
+    text = f"{percent}% · channel {min(done + 1, n)} of {n}"
+    return percent, text + (f" · message {at:,} of {span:,}" if target else "")
 
 
 def _scan_running() -> bool:
@@ -128,13 +151,15 @@ class MaintenanceService:
             return None
         c = st["counters"]
         step = {"running": "Scanning channels...", "cancelled": "Cancelled"}.get(status, "Done")
-        total = (plan.limit or 0) if plan is not None and plan.mode == "count" else 0
+        count_mode = plan is not None and plan.mode == "count"
+        total = (plan.limit or 0) if count_mode else 0
+        percent, position = (None, "") if count_mode or status != "running" else _scan_position(st)
         return _progress(
             "scan", status, st["started_at"], st["finished_at"],
             current_step=step, total_items=total, processed_items=c["processed"], checked=c["processed"],
             errors=c["errors"], **{k: c.get(k, 0) for k in NEW_COUNTERS if k in COUNTER_KEYS},
             channel_name=st["current_channel_name"] or "", mode_label=plan.label if plan is not None else "",
-            tidy_target="both", error_message=st["error"] or "",
+            tidy_target="both", error_message=st["error"] or "", percent=percent, position=position,
         )
 
     @staticmethod

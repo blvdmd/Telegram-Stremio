@@ -12,7 +12,8 @@ from Backend.logger import LOGGER
 CONVERSIONS = "forward_conversions"
 NEW_COUNTERS = (
     "unsorted_added", "movies_added", "tv_added", "failed_metadata",
-    "already_processed", "already_processed_videos", "already_processed_unsorted", "skipped_no_file",
+    "already_processed", "already_processed_videos", "already_processed_unsorted", "already_processed_stage",
+    "skipped_no_file",
     "stage_copied", "stage_copy_failed",
 )
 

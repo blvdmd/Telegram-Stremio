@@ -137,9 +137,10 @@ def is_stage_media(msg) -> bool:
     return bool(msg.document or msg.video or msg.audio or msg.voice or msg.video_note or msg.animation)
 
 
-def _bump(stats: Optional[dict], key: str) -> None:
+def _bump(stats: Optional[dict], *keys: str) -> None:
     if stats is not None:
-        stats[key] = stats.get(key, 0) + 1
+        for key in keys:
+            stats[key] = stats.get(key, 0) + 1
 
 
 async def _copies():
@@ -225,7 +226,8 @@ async def copy_to_auth(client, msg, stats: Optional[dict] = None):
     """Copy a stage media post into the target AUTH channel without the forward header.
 
     Returns the copy, or None when stage is off, the post has no media, it is already copied or
-    being copied, or the copy failed. Bumps `stage_copied`, `stage_copy_failed` or `already_processed`.
+    being copied, or the copy failed. Bumps `stage_copied`, `stage_copy_failed` or `already_processed`
+    (with `already_processed_stage`).
     """
     if not is_stage_media(msg):
         return None
@@ -237,7 +239,7 @@ async def copy_to_auth(client, msg, stats: Optional[dict] = None):
     key = (msg.chat.id, msg.id)
     if key in _in_flight:
         LOGGER.info(f"[Stage] Stage message {msg.id} is already being copied")
-        _bump(stats, "already_processed")
+        _bump(stats, "already_processed", "already_processed_stage")
         return None
     _in_flight.add(key)
 
@@ -250,7 +252,7 @@ async def copy_to_auth(client, msg, stats: Optional[dict] = None):
             _bump(stats, "stage_copy_failed")
             return None
         if existing:
-            _bump(stats, "already_processed")
+            _bump(stats, "already_processed", "already_processed_stage")
             return None
 
         copy = await _forward(client, cfg["target"], msg)
@@ -262,7 +264,7 @@ async def copy_to_auth(client, msg, stats: Optional[dict] = None):
         if recorded is False:
             LOGGER.info(f"[Stage] Stage message {msg.id} was mapped by another copy; deleting extra copy {copy.id}")
             await delete_message(copy.chat.id, copy.id)
-            _bump(stats, "already_processed")
+            _bump(stats, "already_processed", "already_processed_stage")
             return None
 
         _bump(stats, "stage_copied")

@@ -63,8 +63,10 @@ def _scan_counts(s: Dict[str, Any]) -> List[str]:
              f"   ├─ 📺 TV Episodes: {s['tv_added']}", f"   └─ 📁 Unsorted: {s['unsorted_added']}", "",
              f"⏭️ Already processed: {s['already_processed']}",
              f"   ├─ 🎬 Videos: {s['already_processed_videos']}",
-             f"   └─ 📁 Unsorted: {s['already_processed_unsorted']}",
-             f"🚫 Skipped (no media or file): {s['skipped_no_file']}",
+             f"   {'├' if s['already_processed_stage'] else '└'}─ 📁 Unsorted: {s['already_processed_unsorted']}"]
+    if s["already_processed_stage"]:
+        lines.append(f"   └─ 🗂 Already copied to AUTH: {s['already_processed_stage']}")
+    lines += [f"🚫 Skipped (no media or file): {s['skipped_no_file']}",
              f"⚠️ Failed (metadata), moved to unsorted: {s['failed_metadata']}"]
     if s["stage_copied"] or s["stage_copy_failed"]:
         lines += [f"🗂 Stage copied to AUTH: {s['stage_copied']}", f"❌ Stage copy failed: {s['stage_copy_failed']}"]
@@ -76,7 +78,13 @@ def _scan(s: Dict[str, Any], label: Optional[str]) -> str:
     channel = escape(label or s["channel_name"] or "channels")
     mode = escape(s["mode_label"] or "Full scan")
     if status == "running":
-        progress = bar(s["checked"], s["total_items"]) if s["total_items"] > 0 else spinner(s["checked"])
+        if s["total_items"] > 0:
+            progress = bar(s["checked"], s["total_items"])
+        elif s["percent"] is not None:
+            filled = max(0, min(CELLS, CELLS * s["percent"] // 100))
+            progress = f"[{'█' * filled}{'░' * (CELLS - filled)}] {escape(s['position'])}"
+        else:
+            progress = spinner(s["checked"])
         return (f"🔍 <b>Scanning {channel}...</b>\n\n📅 Mode: {mode}\n📊 {progress}\n"
                 f"📁 Found: {s['movies_added'] + s['tv_added']} new files\n"
                 f"⏭️ Skipped: {s['already_processed']}\n⏱️ Elapsed: {elapsed(s['elapsed_seconds'])}")
