@@ -13,7 +13,7 @@ def _db():
 
 
 @router.get("/tv/{tmdb_id}")
-async def tv_completeness(tmdb_id: int, db_index: int = Query(1)):
+async def tv_completeness(tmdb_id: int, db_index: int = Query(1), retry: bool = Query(False)):
     if not completeness.enabled():
         return {"enabled": False}
     try:
@@ -22,6 +22,7 @@ async def tv_completeness(tmdb_id: int, db_index: int = Query(1)):
         doc = None
     if not doc:
         raise HTTPException(status_code=404, detail="TV show not found")
-    summary = await completeness.tmdb_summary(tmdb_id) if tmdb_id > 0 else None
+    summary = await completeness.tmdb_summary(tmdb_id, fresh=retry) if tmdb_id > 0 else None
     states = completeness.season_states(doc, summary)
-    return {"enabled": True, "layout": completeness.layout(), "seasons": {str(k): v for k, v in states.items()}}
+    return {"enabled": True, "layout": completeness.layout(), "seasons": {str(k): v for k, v in states.items()},
+            "files": completeness.file_flags(doc)}

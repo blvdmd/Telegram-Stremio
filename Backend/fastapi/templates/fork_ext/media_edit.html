@@ -87,16 +87,24 @@
   .tvc-dot { display: inline-grid; place-items: center; width: 16px; height: 16px; margin-left: .4rem; border-radius: 50%; color: #fff; font-size: 9px; font-style: normal; font-weight: 700; vertical-align: -3px; }
   .tvc-dot.complete { background: var(--ok); }
   .tvc-dot.missing { background: var(--warn); }
-  .tvc-dot.unknown { background: var(--text-sec); }
+  .tvc-dot.unknown, .tvc-dot.error { background: var(--text-sec); }
   .tvc-chip { display: inline-flex; align-items: center; gap: .35rem; margin-left: .6rem; padding: .12rem .6rem; border-radius: 9999px; font-size: .74rem; font-weight: 600; vertical-align: middle; }
   .tvc-chip.complete { color: var(--ok); background: color-mix(in srgb, var(--ok) 15%, transparent); }
   .tvc-chip.missing { color: var(--warn); background: color-mix(in srgb, var(--warn) 15%, transparent); }
-  .tvc-chip.unknown { color: var(--text-sec); background: color-mix(in srgb, var(--text-sec) 15%, transparent); }
+  .tvc-chip.unknown, .tvc-chip.error { color: var(--text-sec); background: color-mix(in srgb, var(--text-sec) 15%, transparent); }
+  .tvc-retry { margin-top: .35rem; padding: .25rem .7rem; font-size: .75rem; }
   .tvc-note { display: flex; align-items: center; gap: .55rem; margin: .8rem 0 .2rem; padding: .6rem .85rem; border-radius: var(--radius-sm); font-size: .86rem; color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
   .ep.tvc-miss { margin: .5rem 0; padding: .9rem; border: 1px dashed color-mix(in srgb, var(--warn) 65%, transparent); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--warn) 7%, transparent); }
   .ep.tvc-miss .ep-thumb { background: transparent; border: 1px dashed color-mix(in srgb, var(--warn) 65%, transparent); }
   .ep.tvc-miss .ep-fallback, .ep.tvc-miss .ep-title { color: var(--warn); }
-  .ep.tvc-miss .ep-title { font-style: italic; }
+  .ep.tvc-miss .ep-title, .ep.tvc-comb .ep-title { font-style: italic; }
+  .tvc-note.info { color: var(--info); background: color-mix(in srgb, var(--info) 12%, transparent); }
+  .ep.tvc-comb { margin: .5rem 0; padding: .9rem; border: 1px dashed color-mix(in srgb, var(--info) 65%, transparent); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--info) 7%, transparent); }
+  .ep.tvc-comb .ep-thumb { background: transparent; border: 1px dashed color-mix(in srgb, var(--info) 65%, transparent); }
+  .ep.tvc-comb .ep-fallback, .ep.tvc-comb .ep-title { color: var(--info); }
+  .tvc-file { display: inline-block; margin-left: .45rem; padding: 0 .5rem; border-radius: 9999px; font-size: .72rem; font-weight: 600; }
+  .tvc-file.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 15%, transparent); }
+  .tvc-file.info { color: var(--info); background: color-mix(in srgb, var(--info) 15%, transparent); }
 </style>
 <script>
 /* fork_ext episode completeness (TVC): marks from /api/completeness; text goes in via textContent only. */
@@ -116,7 +124,11 @@
         complete: s => [`Complete · ${s.expected} of ${s.expected}`, 'fa-circle-check'],
         missing: s => [`${s.missing.length} missing · ${s.have} of ${s.expected}`, 'fa-triangle-exclamation'],
         unknown: () => ['Unknown · TMDB has no episode list', null],
+        error: s => [failure(s), 'fa-circle-exclamation'],
     };
+    function failure(s) {
+        return s.reason === 'key' ? 'TMDB rejected the API key · check Settings' : "Couldn't reach TMDB";
+    }
     let seasons = {};
 
     function decorateTabs() {
@@ -127,6 +139,9 @@
             if (s.state === 'unknown') {
                 dot.textContent = '?';
                 dot.title = 'TMDB has no episode list';
+            } else if (s.state === 'error') {
+                dot.textContent = '!';
+                dot.title = failure(s);
             } else {
                 dot.append(icon(s.state === 'complete' ? 'fa-check' : 'fa-exclamation'));
                 dot.title = s.state === 'complete' ? `All ${s.expected} episodes` : `${s.missing.length} missing`;
@@ -136,17 +151,29 @@
         }
     }
 
+    const pack = f => f === 'Full' ? 'full-season combined file' : `combined file ${f.replace('-', '–')}`;
+    const partList = (word, p) => `${word}${p.length > 1 ? 's' : ''} ${p.join(', ')}`;
+
     function placeholder(season, m) {
-        const row = el('article', 'ep tvc-miss');
+        const row = el('article', m.combined ? 'ep tvc-comb' : 'ep tvc-miss');
         const top = el('div', 'ep-top');
         const thumb = el('div', 'ep-thumb');
         thumb.append(el('span', 'ep-fallback', `E${m.episode}`));
         const info = el('div', 'ep-info');
-        const title = m.parts ? `Episode ${m.episode} — part ${m.parts.join(', ')} missing` : `Episode ${m.episode} — missing`;
-        info.append(el('h5', 'ep-title', title), el('p', 'ep-meta', `S${pad(season)}E${pad(m.episode)} · not in your library`));
+        const title = m.combined ? `Episode ${m.episode} — in ${pack(m.file)} (Specials)`
+            : m.parts ? `Episode ${m.episode} — ${partList('part', m.parts)}${m.file ? ` of ${pack(m.file)}` : ''} missing`
+            : `Episode ${m.episode} — missing`;
+        const meta = `S${pad(season)}E${pad(m.episode)} · ${m.combined ? 'in Specials' : 'not in your library'}`;
+        info.append(el('h5', 'ep-title', title), el('p', 'ep-meta', meta));
         top.append(thumb, info);
         row.append(top);
         return row;
+    }
+
+    function note(eps, cls, iconName, text) {
+        const n = el('div', cls);
+        n.append(icon(iconName), el('span', '', text));
+        eps.before(n);
     }
 
     function decorateSeason(block, s, layout) {
@@ -158,16 +185,25 @@
         if (iconName) chip.append(icon(iconName));
         chip.append(text);
         h4.append(chip);
+        if (s.state === 'error') {
+            const retry = el('button', 'btn-ui tvc-retry', 'Retry');
+            retry.type = 'button';
+            retry.addEventListener('click', () => {
+                document.querySelectorAll('.tvc-retry').forEach(b => { b.disabled = true; });
+                load(true);
+            });
+            h4.after(retry);
+        }
         const eps = block.querySelector('[data-episodes]');
-        if (s.state !== 'missing' || !eps) return;
+        const combined = (s.combined || []).map(c => ({ ...c, combined: true }));
+        if (!eps || (!s.missing?.length && !combined.length)) return;
         if (layout !== 'rows') {
-            const note = el('div', 'tvc-note');
-            note.append(icon('fa-triangle-exclamation'), el('span', '', `Missing: ${s.missing.map(m => `E${m.episode}${m.parts ? ` (Part ${m.parts.join(', ')})` : ''}`).join(', ')}`));
-            eps.before(note);
+            if (s.missing.length) note(eps, 'tvc-note', 'fa-triangle-exclamation', `Missing: ${s.missing.map(m => `E${m.episode}${m.parts ? ` (${partList('Part', m.parts)}${m.file ? ` of ${pack(m.file)}` : ''})` : ''}`).join(', ')}`);
+            if (combined.length) note(eps, 'tvc-note info', 'fa-layer-group', `In combined file: ${combined.map(c => `E${c.episode}`).join(', ')}`);
         }
         if (layout === 'note') return;
         const season = block.dataset.season;
-        for (const m of s.missing) {
+        for (const m of [...s.missing, ...combined].sort((a, b) => a.episode - b.episode)) {
             const row = placeholder(season, m);
             const own = eps.querySelector(`[data-episode-block][data-episode="${m.episode}"]`);
             const next = [...eps.querySelectorAll('[data-episode-block]')].find(b => Number(b.dataset.episode) > m.episode);
@@ -177,23 +213,46 @@
         }
     }
 
-    const OWN = '.tvc-chip, .tvc-note, .tvc-miss';
-    let reload = null;
+    function decorateFiles(files) {
+        for (const btn of list.querySelectorAll('.file-row .icon-act.danger[data-id]')) {
+            const f = files[btn.dataset.id];
+            const sub = f && btn.closest('.file-row').querySelector('.file-sub');
+            if (!sub) continue;
+            const add = (cls, text) => {
+                const chip = el('span', `tvc-file ${cls}`);
+                chip.append(el('span', 'sr-only', ', '), text);
+                sub.append(chip);
+            };
+            if (f.gaps) add('warn', `${partList('Part', f.gaps)} missing`);
+            if (f.last) add('warn', 'Last part may be missing');
+            if (f.covers) add('info', f.covers.file === 'Full' ? `Covers all of S${f.covers.season}` : `Covers S${f.covers.season} ${f.covers.file.replace('-', '–')}`);
+        }
+    }
 
-    function load() {
+    const OWN = '.tvc-chip, .tvc-note, .tvc-miss, .tvc-comb, .tvc-file, .tvc-retry';
+    let reload = null;
+    let latest = 0;
+
+    function load(retry) {
         reload = null;
-        return fetch('/api/completeness/tv/{{ tmdb_id|int }}?db_index={{ db_index|int }}')
+        const mine = ++latest;
+        return fetch(`/api/completeness/tv/{{ tmdb_id|int }}?db_index={{ db_index|int }}${retry ? '&retry=1' : ''}`)
             .then(res => res.ok ? res.json() : null)
             .then(d => {
+                if (mine !== latest) return;  // a newer request was sent meanwhile; its reply wins
                 document.querySelectorAll(`${OWN}, .tvc-dot`).forEach(e => e.remove());
                 seasons = (d && d.enabled && d.seasons) || {};
                 if (!d || !d.enabled) return;
                 for (const block of list.querySelectorAll('[data-season-block]')) {
                     if (seasons[block.dataset.season]) decorateSeason(block, seasons[block.dataset.season], d.layout);
                 }
+                decorateFiles(d.files || {});
                 decorateTabs();
             })
-            .catch(e => console.error(e));
+            .catch(e => {
+                if (mine === latest) document.querySelectorAll('.tvc-retry').forEach(b => { b.disabled = false; });
+                console.error(e);
+            });
     }
 
     new MutationObserver(decorateTabs).observe(tabs, { childList: true });
