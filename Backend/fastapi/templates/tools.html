@@ -1153,7 +1153,7 @@ function renderDupList() {
                     <input type="checkbox" class="dup-cb" data-id="${escapeHtmlAttr(e.id)}"
                         ${i === g.entries.length - 1 ? '' : 'checked'}>
                     <span class="min-w-0 truncate">${escapeHtml(e.name || 'file')}
-                        <span class="c-id">· ${escapeHtml(e.size || '')}${i === g.entries.length - 1 ? ' · newest' : ''}</span>
+                        <span class="c-id">· ${escapeHtml(e.size || '')}${e.source === 'unsorted' ? ' · unsorted' : ''}${i === g.entries.length - 1 ? (g.entries[0].source && !e.source ? ' · newest library copy' : ' · newest') : ''}</span>
                     </span>
                 </label>
             `).join('')}

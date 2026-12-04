@@ -9,6 +9,7 @@ from pyrogram.errors import FloodWait, ChannelPrivate, ChatAdminRequired
 from Backend.logger import LOGGER
 from Backend.fork_ext.locks import db_lock
 from Backend.fork_ext.ops.slot import BUSY_MESSAGE, slot
+from Backend.fork_ext.unsorted import dupes as fork_dupes
 from Backend.fork_ext.unsorted.repo import get_unsorted_repo
 from Backend.fork_ext.scan import (
     NEW_COUNTERS, ScanPlan, classify, count_added, fetch_batch, filter_targets, in_range, is_auth_chat, plan_window,
@@ -931,6 +932,7 @@ class DuplicateManager:
         self._purge_task: Optional[asyncio.Task] = None
         self._cancel = False
         self._lock = asyncio.Lock()
+        self._unsorted: Dict[int, List[dict]] = {}
         self.state: Dict[str, Any] = self._blank_state()
 
     @staticmethod
@@ -1023,7 +1025,8 @@ class DuplicateManager:
                 continue
             buckets.setdefault(self._db._dup_key(q), []).append(q)
         for items in buckets.values():
-            if len(items) < 2:
+            unsorted = fork_dupes.claim(self._unsorted, items)  # first, so the newest library copy stays last (kept)
+            if len(items) + len(unsorted) < 2:
                 continue
             gid += 1
             self.state["groups"].append({
@@ -1031,12 +1034,12 @@ class DuplicateManager:
                 "title": label,
                 "quality": items[0].get("quality"),
                 "media_type": media_type,
-                "entries": [
+                "entries": unsorted + [
                     {"id": it["id"], "name": it.get("name"), "size": it.get("size")}
                     for it in items
                 ],
             })
-            self.state["duplicate_count"] += len(items) - 1
+            self.state["duplicate_count"] += len(items) + len(unsorted) - 1
         return gid
 
     async def _run(self) -> None:
@@ -1044,6 +1047,7 @@ class DuplicateManager:
         s = self.state
         try:
             gid = 0
+            self._unsorted = await fork_dupes.load(db)
             for i in range(1, db.current_db_index + 1):
                 storage = db.dbs.get(f"storage_{i}")
                 if storage is None:
@@ -1067,6 +1071,9 @@ class DuplicateManager:
                             label = f"{title} S{season.get('season_number', 0):02d}E{ep.get('episode_number', 0):02d}"
                             gid = self._collect(ep.get("telegram", []), label, "tv", gid)
 
+            if not self._cancel:
+                gid = fork_dupes.append_groups(s, self._unsorted, gid)
+            self._unsorted = {}
             s["status"] = "cancelled" if self._cancel else "completed"
             s["finished_at"] = _now()
             LOGGER.info(f"[Duplicates] {s['status']} — {len(s['groups'])} group(s), {s['duplicate_count']} redundant")
@@ -1118,16 +1125,17 @@ class DuplicateManager:
         db = self._db
         s = self.state
         purged = 0
+        purged_set = set()
         try:
             for h in ids:
                 try:
-                    if await db.delete_media_by_stream_id(h, delete_file=True):
+                    if await (fork_dupes.delete(h) if fork_dupes.is_unsorted(h) else db.delete_media_by_stream_id(h, delete_file=True)):
                         purged += 1
+                        purged_set.add(h)
                 except Exception as e:
                     LOGGER.error(f"[Duplicates] purge failed for {h}: {e}")
                 s["purge_done"] += 1
 
-            purged_set = set(ids)
             new_groups = []
             for g in s.get("groups", []):
                 remaining = [e for e in g.get("entries", []) if e["id"] not in purged_set]
