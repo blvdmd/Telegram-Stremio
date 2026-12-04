@@ -237,7 +237,7 @@
         reload = null;
         const mine = ++latest;
         return fetch(`/api/completeness/tv/{{ tmdb_id|int }}?db_index={{ db_index|int }}${retry ? '&retry=1' : ''}`)
-            .then(res => res.ok ? res.json() : null)
+            .then(res => res.ok ? res.json() : Promise.reject(new Error(`completeness: HTTP ${res.status}`)))
             .then(d => {
                 if (mine !== latest) return;  // a newer request was sent meanwhile; its reply wins
                 document.querySelectorAll(`${OWN}, .tvc-dot`).forEach(e => e.remove());
