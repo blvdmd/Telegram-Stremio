@@ -51,6 +51,29 @@
 })();
 </script>
 <script>
+/* fork_ext PLAY-09: a page is whole grid rows (about 30 titles), so the last row is full at every column count. */
+(() => {
+    const grid = document.getElementById('media-grid');
+    const load = window.loadMedia;
+    const cols = () => {
+        const t = getComputedStyle(grid).gridTemplateColumns;
+        return Math.max(1, Number(/^repeat\((\d+)/.exec(t)?.[1] ?? t.split(' ').length));  // a hidden grid reports repeat(n, …)
+    };
+    const sizeFor = n => Math.ceil(30 / n) * n;
+    let size = null;
+    window.loadMedia = async (page = 1, search = '') => {
+        if (isLoading) return;
+        const next = sizeFor(cols());
+        // page numbers on screen count in the old size: keep the requested page's first title in view
+        if (size && next !== size) page = Math.floor((page - 1) * size / next) + 1;
+        size = PAGE_SIZE = next;
+        await load(page, search);
+        if (sizeFor(cols()) !== size) loadMedia(currentPage, currentSearch);  // resized while loading
+    };
+    addEventListener('resize', () => { if (size && sizeFor(cols()) !== size) loadMedia(currentPage, currentSearch); });
+})();
+</script>
+<script>
 /* fork_ext "Add to library" from the Files page: prefill upstream's manual-add modal from ?add=1&link=… */
 (() => {
     const params = new URLSearchParams(location.search);
