@@ -14,6 +14,7 @@ from pymongo import ASCENDING, DESCENDING
 from Backend.config import Telegram
 from Backend.fork_ext.util.timefmt import to_utc_isoformat
 from Backend.fork_ext.unsorted.repo import UnsortedRepository
+from Backend.fork_ext import zipsize as fork_zipsize
 from Backend.helper.bounded import BoundedDict
 from Backend.helper.encrypt import decode_string, encode_string
 from Backend.helper.modal import Episode, MovieSchema, QualityDetail, QualityPart, Season, TVShowSchema
@@ -1454,6 +1455,7 @@ class Database:
         if result:
             # Indexed now, so drop its unsorted entry (DB row only; the message stays)
             await UnsortedRepository(self).remove_by_message(int(channel), int(msg_id))
+            fork_zipsize.schedule(self, metadata_info, int(channel), int(msg_id))
         return result
 
     async def _delete_split_part(self, part: dict) -> None:

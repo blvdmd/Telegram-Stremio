@@ -21,7 +21,9 @@ CANDIDATES = {
     "movie": {"telegram": {"$elemMatch": {"created_on": None}}},
     "tv": {"seasons.episodes.telegram": {"$elemMatch": {"created_on": None}}},
 }
-PREFIX = {"movie": "telegram", "tv": "seasons.$[].episodes.$[].telegram"}
+# Filtered positionals, not `$[]`: `$[]` fails the whole update on any episode whose telegram is null.
+PREFIX = {"movie": "telegram", "tv": "seasons.$[s].episodes.$[e].telegram"}
+FILTERS = {"movie": ("t.id",), "tv": ("s.episodes.telegram.id", "e.telegram.id", "t.id")}
 _ENTRY_FIELDS = ("id", "name", "parts", "created_on")
 PROJECTION = {
     "movie": {"title": 1, **{f"telegram.{f}": 1 for f in _ENTRY_FIELDS}},
@@ -89,7 +91,7 @@ async def backfill_collection(collection, media_type: str, bot, counts: dict) ->
                 await collection.update_one(
                     {"_id": doc["_id"]},
                     {"$set": {f"{prefix}.$[t].{k}": v for k, v in fields.items()}},
-                    array_filters=[{"t.id": entry["id"]}],
+                    array_filters=[{k: entry["id"]} for k in FILTERS[media_type]],
                 )
                 counts["filled"] += 1
             except FloodWait as e:

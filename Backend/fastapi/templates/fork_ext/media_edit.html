@@ -82,6 +82,32 @@
     });
 })();
 </script>
+{% set packs = [] %}
+{% for q in media_details.telegram or [] %}{% if q.parts %}{% set _ = packs.append([q.id, q.group_key, q.parts|length]) %}{% endif %}{% endfor %}
+{% for s in media_details.seasons or [] %}{% for e in s.episodes or [] %}{% for q in e.telegram or [] %}{% if q.parts %}{% set _ = packs.append([q.id, q.group_key, q.parts|length]) %}{% endif %}{% endfor %}{% endfor %}{% endfor %}
+<script type="application/json" id="fx-packs">{{ packs|tojson }}</script>
+<style>
+  /* fork_ext split / ZIP file badges (PACK-01) */
+  .fx-pack { display: inline-block; margin-left: .4rem; padding: 0 .45rem; border-radius: 9999px; border: 1px solid var(--border); color: var(--text-sec); font-size: .72rem; }
+</style>
+<script>
+/* fork_ext PACK-01: tell files inside a ZIP or joined from split parts apart from single files. */
+(() => {
+    const packs = new Map(JSON.parse(document.getElementById('fx-packs').textContent).map(([id, key, n]) => [String(id), [key, n]]));
+    document.querySelectorAll('.file-row').forEach(row => {
+        const pack = packs.get(row.querySelector('[data-id]')?.dataset.id);
+        const sub = row.querySelector('.file-sub');
+        if (!pack || !sub) return;
+        const [key, n] = pack;
+        const chip = document.createElement('span');
+        chip.className = 'fx-pack';
+        // shortcut: a split ZIP with only part 1 indexed so far reads "In ZIP" until part 2 arrives.
+        chip.textContent = String(key || '').endsWith('.zip') ? (n > 1 ? `In split ZIP (${n} parts)` : 'In ZIP')
+            : (n > 1 ? `Joined from ${n} parts` : 'Split file, 1 part so far');
+        sub.append(chip);
+    });
+})();
+</script>
 <style>
   /* fork_ext episode completeness (TVC) */
   .tvc-dot { display: inline-grid; place-items: center; width: 16px; height: 16px; margin-left: .4rem; border-radius: 50%; color: #fff; font-size: 9px; font-style: normal; font-weight: 700; vertical-align: -3px; }

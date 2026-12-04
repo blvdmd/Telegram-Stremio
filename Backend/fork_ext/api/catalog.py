@@ -5,6 +5,7 @@ import orjson
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from Backend.fork_ext import zipsize
 from Backend.fork_ext.api.auth import require_session_or_token
 from Backend.fork_ext.api.links import link_token
 from Backend.fork_ext.util.filenames import sanitize_filename
@@ -42,10 +43,13 @@ def _entry(f: dict, base: str, token: Optional[str]) -> None:
     if "name" in f:
         f["name"] = sanitize_filename(f["name"])
     if f.get("size_bytes") is None:
-        # FMD-01: split entries store null; the sum of their parts is derived here.
+        # FMD-01: split entries store null; the sum of their parts is derived here, or a ZIP's inner size (ZIP-01).
         parts = f.get("parts") or []
         sizes = [p.get("size_bytes") if isinstance(p, dict) else None for p in parts]
-        f["size_bytes"] = sum(sizes) if parts and all(type(s) is int for s in sizes) else None
+        # Mongo returns sizes >= 2**31 as bson Int64, an int subclass.
+        total = sum(sizes) if parts and all(isinstance(s, int) and not isinstance(s, bool) for s in sizes) else None
+        f["size_bytes"] = zipsize.exact_size(f, total) or total
+    f.pop(zipsize.FIELD, None)
     f.setdefault("created_on", None)
     f.setdefault("updated_on", None)
 
