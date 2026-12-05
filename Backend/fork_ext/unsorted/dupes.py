@@ -1,10 +1,11 @@
-"""Duplicate Check across unsorted files (UNS-19): two copies are the same file when their byte sizes match exactly."""
+"""Duplicate Check across unsorted files (UNS-19): an unsorted file copies a library file when their byte sizes match
+exactly; two unsorted files also need the same name (any case) or the same file_unique_id, so equal-size split volumes stay apart."""
 from datetime import datetime
 
 from Backend.fork_ext.unsorted.repo import COLLECTION, get_unsorted_repo
 
 PREFIX = "unsorted:"
-_FIELDS = {"file_name": 1, "size": 1, "size_bytes": 1, "quality": 1, "created_on": 1}
+_FIELDS = {"file_name": 1, "size": 1, "size_bytes": 1, "quality": 1, "created_on": 1, "file_unique_id": 1}
 
 
 def _bytes(value) -> int:
@@ -35,8 +36,25 @@ async def load(db) -> dict[int, list[dict]]:
             if size:
                 found.setdefault(size, []).append({**doc, "db_index": i})
     for docs in found.values():
-        docs.sort(key=lambda d: d.get("created_on") or datetime.min)
+        docs.sort(key=_posted)
     return found
+
+
+def _posted(doc: dict) -> datetime:
+    return doc.get("created_on") or datetime.min
+
+
+def _copies(docs: list[dict]) -> list[list[dict]]:
+    """Split one byte-size bucket into sets of the same file: the same name (any case) or the same file_unique_id."""
+    sets: list[tuple[set, list]] = []
+    for d in docs:
+        keys = {("name", str(d["file_name"]).casefold())} if d.get("file_name") else set()
+        if d.get("file_unique_id"):
+            keys.add(("uid", d["file_unique_id"]))
+        hit = [i for i, (k, _) in enumerate(sets) if k & keys]
+        merged = (keys.union(*(sets[i][0] for i in hit)), [x for i in hit for x in sets[i][1]] + [d])
+        sets = [s for i, s in enumerate(sets) if i not in hit] + [merged]
+    return [sorted(xs, key=_posted) for _, xs in sets]
 
 
 def claim(found: dict, items: list[dict]) -> list[dict]:
@@ -45,8 +63,8 @@ def claim(found: dict, items: list[dict]) -> list[dict]:
 
 
 def append_groups(state: dict, found: dict, gid: int) -> int:
-    """A group per byte size with 2+ unsorted copies no library file claimed; the newest post is last, so it is kept."""
-    for docs in found.values():
+    """A group per set of 2+ unsorted copies no library file claimed; the newest post is last, so it is kept."""
+    for docs in (s for bucket in found.values() for s in _copies(bucket)):
         if len(docs) < 2:
             continue
         gid += 1
