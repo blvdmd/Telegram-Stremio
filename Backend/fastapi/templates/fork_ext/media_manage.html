@@ -98,18 +98,50 @@
             showToast(e.message || 'Could not resolve link.', 'error', 'Error');
             return;
         }
-        const episode = one(d.episode), season = one(d.season);
-        if (episode != null || season != null) {  // a season pack ("S01 COMBINED") has no episode but is still TV
+        const eps = [].concat(d.episode ?? []).map(Number), season = one(d.season);
+        if (eps.length || season != null) {  // a season pack ("S01 COMBINED") has no episode but is still TV
             maSetType('tv');
             $('ma-season').value = season ?? '';
-            $('ma-episode').value = episode ?? '';
+            $('ma-episode').value = eps[0] ?? '';
         }
         $('ma-name').value = d.name || '';
         const quality = $('ma-quality');
         const known = [...quality.options].find(o => d.quality && o.value.toLowerCase() === String(d.quality).toLowerCase());
         if (known) quality.value = known.value;
         else if (d.quality) { quality.value = '__custom'; $('ma-quality-custom').value = d.quality; $('ma-quality-custom').classList.remove('hidden'); }
-        $('ma-resolve-state').textContent = `Found: ${d.name || 'file'} (${d.size || '—'})`;
+        // META-05: a season with no episode, or with an episode range, is a combined file
+        const pad = n => String(n).padStart(2, '0');
+        const pack = season > 0 && eps.length !== 1 ? (eps.length ? `E${pad(Math.min(...eps))}-E${pad(Math.max(...eps))}` : 'Full') : null;
+        if (pack) {
+            const tv = $('ma-tv-fields'), fields = [...tv.children];
+            const info = Object.assign(document.createElement('p'), { className: 'col-span-full text-xs text-text-secondary' });
+            const back = Object.assign(document.createElement('button'), { type: 'button', className: 'text-primary font-semibold', textContent: 'Not combined? Enter season/episode instead' });
+            info.append(`Combined file (Season ${season}, ${pack === 'Full' ? 'all episodes' : pack.replace('-', '–')}): it goes to Specials as "Season ${season} Combined", no episode number needed. `, back);
+            let on = false;
+            const combined = state => {
+                on = state;
+                fields.forEach(f => f.classList.toggle('hidden', on));
+                info.classList.toggle('hidden', !on);
+                // the Specials slot the automatic path uses: COMBINED_SEASON 0, COMBINED_EPISODE_BASE 1000 (metadata/common.py)
+                $('ma-season').value = on ? 0 : season;
+                $('ma-episode').value = on ? 1000 + season : eps[0] ?? '';
+                $('ma-episode-title').value = on ? `Season ${season} Combined` : '';
+            };
+            back.addEventListener('click', () => combined(false));
+            tv.append(info);
+            combined(true);
+            const { openManualAdd: open, maQuality: pick } = window;
+            // the dropdown shows the plain tier; the saved label gets the "Full" / "E05-E10" suffix completeness reads
+            window.maQuality = () => { const q = pick(); return on && q ? `${q} ${pack}` : q; };
+            window.openManualAdd = (...args) => {  // "Add Content" later on this page gets the plain form back
+                info.remove();
+                fields.forEach(f => f.classList.remove('hidden'));
+                Object.assign(window, { openManualAdd: open, maQuality: pick });
+                return open(...args);
+            };
+        }
+        const part = d.part_number ? ` · part ${d.part_number} of a split file: add the other parts with "Add split part", in order` : '';
+        $('ma-resolve-state').textContent = `Found: ${d.name || 'file'} (${d.size || '—'})${part}`;
         $('ma-resolve-state').classList.remove('hidden');
         if (d.title) {
             $('ma-search-query').value = d.title;

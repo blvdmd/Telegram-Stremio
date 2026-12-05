@@ -67,9 +67,9 @@ async def resolve_telegram_message(client, url: str = None, chat_id=None, msg_id
     parsed = parse_media_name(strip_part_suffix(cleaned) if split_info else cleaned)
     file_name = finalize_media_name(raw_name, bool(split_info))
 
-    #----- Real video dimensions beat the filename; documents fall back to the name
+    #----- The name's resolution first, as automatic indexing does (Telegram's stored dimensions can be wrong); dimensions are the fallback
     height = getattr(media, "height", 0) or 0
-    quality = quality_from_height(height) or parsed.get("quality") or ""
+    quality = parsed.get("quality") or quality_from_height(height) or ""
 
     #----- Original upload date (forward source if forwarded, else this message's date)
     original_date = getattr(message, "forward_date", None) or getattr(message, "date", None)
