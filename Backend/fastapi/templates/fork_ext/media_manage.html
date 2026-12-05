@@ -98,11 +98,11 @@
             showToast(e.message || 'Could not resolve link.', 'error', 'Error');
             return;
         }
-        const episode = one(d.episode);
-        if (episode != null) {
+        const episode = one(d.episode), season = one(d.season);
+        if (episode != null || season != null) {  // a season pack ("S01 COMBINED") has no episode but is still TV
             maSetType('tv');
-            $('ma-season').value = one(d.season) ?? '';
-            $('ma-episode').value = episode;
+            $('ma-season').value = season ?? '';
+            $('ma-episode').value = episode ?? '';
         }
         $('ma-name').value = d.name || '';
         const quality = $('ma-quality');

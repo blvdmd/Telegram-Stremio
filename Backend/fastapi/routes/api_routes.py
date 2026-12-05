@@ -56,6 +56,7 @@ from Backend.helper.metadata import (
 from Backend.helper.passwords import hash_password, verify_password
 from Backend.helper.pyro import get_readable_file_size, get_readable_time
 from Backend.helper.scan_manager import dbcheck_manager, duplicate_manager, scan_manager
+from Backend.fork_ext import metadata as fork_metadata
 from Backend.fork_ext.stage import check_access, is_stage_chat, scan_targets
 from Backend.fork_ext.stage.settings import clean_payload as clean_fork_settings
 from Backend.helper.session_auth import (
@@ -993,12 +994,15 @@ async def search_media_rescan_api(media_type: str, query: str, year: int | None 
     if not query:
         raise HTTPException(status_code=400, detail="query is required.")
 
+    if media_type not in ("movie", "tv"):
+        raise HTTPException(status_code=400, detail="Invalid media_type.")
+    if wrong_type := await fork_metadata.wrong_type_message(query, media_type):
+        raise HTTPException(status_code=400, detail=wrong_type)
+
     if media_type == "movie":
         results = await search_movie_candidates(query=query, year=year)
-    elif media_type == "tv":
-        results = await search_tv_candidates(query=query)
     else:
-        raise HTTPException(status_code=400, detail="Invalid media_type.")
+        results = await search_tv_candidates(query=query)
 
     return {"results": results}
 

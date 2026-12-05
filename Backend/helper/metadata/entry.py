@@ -1,11 +1,13 @@
 """Main metadata entry point and /set candidate search."""
 from __future__ import annotations
 
+import asyncio
 import html
 import traceback
 from typing import Optional
 
 import Backend
+from Backend.fork_ext import metadata as fork_metadata  # module import: fork_ext.metadata imports this package
 from Backend.helper.encrypt import encode_string
 from Backend.helper.metadata.common import (
     ensure_media_ids,
@@ -66,6 +68,8 @@ async def metadata(
     msg_id,
     override_id: str = None,
     season_hint: int = None,
+    *,
+    _retry_title: str = None,
 ) -> dict | None:
     if is_multipart_video(filename):
         LOGGER.info(f"Skipping {filename}: split video file not meant to be combined in Stremio")
@@ -88,7 +92,7 @@ async def metadata(
         LOGGER.info(f"Skipping {filename}: contains 'combined'")
         return None
 
-    title = parsed.get("title")
+    title = _retry_title or parsed.get("title")
     season = parsed.get("season")
     episode = parsed.get("episode")
     year = parsed.get("year")
@@ -215,6 +219,11 @@ async def metadata(
                 result = await resolve_movie(
                     title, encoded_string, year=year, quality=quality, default_id=default_id
                 )
+        if result is None and not default_id and not _retry_title:
+            bare = fork_metadata.without_language_words(title)
+            if bare != title:  # META-04: "LENIN HINDI" found nothing, try "LENIN" once
+                LOGGER.info(f"No metadata for '{title}', retrying as '{bare}'")
+                return await metadata(filename, channel, msg_id, override_id, season_hint, _retry_title=bare)
         if result is not None:
             if anime_channel:
                 result["is_anime"] = True
@@ -299,42 +308,47 @@ async def _search_candidates(query: str, media_type: str, year: int | None = Non
         return [candidate] if candidate else []
 
     imdb_type = "movie" if media_type == "movie" else "tvSeries"
+    imdb_hits, tmdb_hits = await asyncio.gather(
+        cinemeta.search_title_multi(query=query, type=imdb_type, limit=limit),
+        tmdb.raw_search(query, media_type, year if media_type == "movie" else None),
+        return_exceptions=True,
+    )
     results: list[dict] = []
-    seen: set[tuple[str, str]] = set()
+    by_imdb: dict[str, dict] = {}
 
-    try:
-        imdb_hits = await cinemeta.search_title_multi(query=query, type=imdb_type, limit=limit)
-        for hit in imdb_hits:
-            hid = hit.get("id")
-            if not hid or ("imdb", hid) in seen:
-                continue
-            seen.add(("imdb", hid))
-            images = format_imdb_images(hid)
-            results.append(_candidate_entry(
-                "imdb", hit.get("title", ""), hit.get("year", ""),
-                hid, None, hit.get("poster") or images["poster"], images["backdrop"],
-                "IMDb / Cinemeta", media_type,
-            ))
-    except Exception as e:
-        LOGGER.warning(f"IMDb {media_type} candidate search failed for '{query}': {e}")
+    if isinstance(imdb_hits, Exception):
+        LOGGER.warning(f"IMDb {media_type} candidate search failed for '{query}': {imdb_hits}")
+        imdb_hits = []
+    for hit in imdb_hits:
+        hid = hit.get("id")
+        if not hid or hid in by_imdb:
+            continue
+        images = format_imdb_images(hid)
+        by_imdb[hid] = _candidate_entry(
+            "imdb", hit.get("title", ""), hit.get("year", ""),
+            hid, None, hit.get("poster") or images["poster"], images["backdrop"],
+            "IMDb / Cinemeta", media_type,
+        )
+        results.append(by_imdb[hid])
 
-    try:
-        tmdb_results = await tmdb.raw_search(query, media_type, year if media_type == "movie" else None)
-        for item in (tmdb_results or [])[:limit]:
-            tid = getattr(item, "id", None)
-            if not tid or ("tmdb", str(tid)) in seen:
-                continue
-            seen.add(("tmdb", str(tid)))
-            imdb_id = await tmdb.external_imdb_id(media_type, tid)
-            r_title, r_year = tmdb.tmdb_title_year(item, media_type)
-            results.append(_candidate_entry(
-                "tmdb", r_title, r_year or "", imdb_id, tid,
-                format_tmdb_image(getattr(item, "poster_path", None)),
-                format_tmdb_image(getattr(item, "backdrop_path", None), "original"),
-                "TMDb", media_type,
-            ))
-    except Exception as e:
-        LOGGER.warning(f"TMDb {media_type} candidate search failed for '{query}': {e}")
+    if isinstance(tmdb_hits, Exception):
+        LOGGER.warning(f"TMDb {media_type} candidate search failed for '{query}': {tmdb_hits}")
+        tmdb_hits = []
+    items = list({item.id: item for item in (tmdb_hits or [])[:limit] if getattr(item, "id", None)}.values())
+    imdb_ids = await asyncio.gather(*(tmdb.external_imdb_id(media_type, item.id) for item in items))
+    for item, imdb_id in zip(items, imdb_ids):
+        r_title, r_year = tmdb.tmdb_title_year(item, media_type)
+        entry = _candidate_entry(
+            "tmdb", r_title, r_year or "", imdb_id, item.id,
+            format_tmdb_image(getattr(item, "poster_path", None)),
+            format_tmdb_image(getattr(item, "backdrop_path", None), "original"),
+            "TMDb", media_type,
+        )
+        row = by_imdb.get(imdb_id) if imdb_id else None
+        if row is None:
+            results.append(entry)
+        elif not row["tmdb_id"]:
+            row.update(entry)  # same title from both sources: one row, picked via TMDb
 
     return results[:limit]
 
@@ -433,6 +447,9 @@ async def fetch_selected_tv_metadata(selected_id: str) -> dict | None:
         except Exception:
             imdb_tv = None
             use_tmdb = True
+    if imdb_tv and fork_metadata.is_placeholder(imdb_tv):  # META-01: stub records load from TMDb when TMDb has the show
+        tmdb_id = await fork_metadata.tmdb_id_for_imdb(imdb_id, "tv")
+        use_tmdb = bool(tmdb_id and await tmdb.details("tv", tmdb_id))
 
     if use_tmdb or not imdb_tv:
         if not tmdb_id and imdb_tv and imdb_tv.get("moviedb_id"):

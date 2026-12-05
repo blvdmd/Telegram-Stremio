@@ -6,6 +6,7 @@ from typing import Optional
 from themoviedb import aioTMDb
 
 from Backend.config import Telegram
+from Backend.helper.bounded import BoundedDict
 from Backend.helper.metadata.common import (
     ensure_media_ids,
     logo_from_imdb,
@@ -29,6 +30,7 @@ from Backend.logger import LOGGER
 
 _tmdb_client: aioTMDb | None = None
 _tmdb_client_key: str | None = None
+_IMDB_IDS = BoundedDict(300)
 
 
 def tmdb_api_key() -> str:
@@ -225,10 +227,19 @@ async def episode_details(tv_id, season, episode):
 
 
 async def external_imdb_id(media_type: str, tmdb_id) -> str | None:
+    """IMDb id via TMDb's small external_ids call (cached details first); failures are not cached."""
+    det = TMDB_DETAILS_CACHE.get((media_type, tmdb_id))
+    if det:
+        return getattr(getattr(det, "external_ids", None), "imdb_id", None)
+
+    async def _produce():
+        client = get_tmdb_client()
+        async with API_SEMAPHORE:
+            target = client.movie(tmdb_id) if media_type == "movie" else client.tv(tmdb_id)
+            return getattr(await target.external_ids(), "imdb_id", None)
+
     try:
-        det = await details(media_type, tmdb_id)
-        ext = getattr(det, "external_ids", None) if det else None
-        return getattr(ext, "imdb_id", None) if ext else None
+        return await cached_call(_IMDB_IDS, (media_type, tmdb_id), "tmdb_imdb_id", _produce)
     except Exception:
         return None
 
