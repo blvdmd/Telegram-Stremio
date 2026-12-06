@@ -60,9 +60,11 @@ async def _fetch_json(url: str) -> Optional[Dict[str, Any]]:
         client = await _get_client()
         resp = await client.get(url)
         if resp.status_code != 200:
+            LOGGER.warning(f"Cinemeta HTTP {resp.status_code} for {url}")
             return None
         return resp.json()
-    except Exception:
+    except Exception as e:
+        LOGGER.warning(f"Cinemeta request failed for {url}: {type(e).__name__}")
         return None
 
 

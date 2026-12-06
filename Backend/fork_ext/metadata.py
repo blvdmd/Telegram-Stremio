@@ -46,7 +46,7 @@ async def tmdb_id_for_imdb(imdb_id: str, media_type: str) -> Optional[int]:
             hits, attr = found.tv_episode_results, "show_id"
         return getattr(hits[0], attr, None) if hits else None
     except Exception as e:
-        LOGGER.warning(f"TMDb find by IMDb id failed [{imdb_id}]: {e}")
+        LOGGER.warning(f"TMDb find by IMDb id failed [{imdb_id}]: {type(e).__name__}")
         return None
 
 

@@ -332,7 +332,7 @@ async def _search_candidates(query: str, media_type: str, year: int | None = Non
         results.append(by_imdb[hid])
 
     if isinstance(tmdb_hits, Exception):
-        LOGGER.warning(f"TMDb {media_type} candidate search failed for '{query}': {tmdb_hits}")
+        LOGGER.warning(f"TMDb {media_type} candidate search failed for '{query}': {type(tmdb_hits).__name__}")  # no api_key URL
         tmdb_hits = []
     items = list({item.id: item for item in (tmdb_hits or [])[:limit] if getattr(item, "id", None)}.values())
     imdb_ids = await asyncio.gather(*(tmdb.external_imdb_id(media_type, item.id) for item in items))
@@ -428,6 +428,10 @@ async def fetch_selected_movie_metadata(selected_id: str) -> dict | None:
     selected_id = str(selected_id).strip()
     if not selected_id:
         return None
+    imdb_id, *_ = split_default_id(selected_id)
+    # an IMDb-only row loads what its merged TMDb row would: Cinemeta's meta can disagree with its own search
+    if imdb_id and (tmdb_id := await fork_metadata.tmdb_id_for_imdb(imdb_id, "movie")) and await tmdb.details("movie", tmdb_id):
+        selected_id = str(tmdb_id)
     data = await resolve_movie(
         title="manual-rescan", encoded_string=None, year=None, quality=None, default_id=selected_id
     )
@@ -441,15 +445,15 @@ async def fetch_selected_tv_metadata(selected_id: str) -> dict | None:
         return None
 
     imdb_tv = None
+    if imdb_id and not use_tmdb:  # TMDb first, as for movies; Cinemeta only for shows TMDb lacks
+        tmdb_id = await fork_metadata.tmdb_id_for_imdb(imdb_id, "tv")
+        use_tmdb = bool(tmdb_id and await tmdb.details("tv", tmdb_id))
     if imdb_id and not use_tmdb:
         try:
             imdb_tv = await cinemeta.get_detail(imdb_id=imdb_id, media_type="tvSeries")
         except Exception:
             imdb_tv = None
             use_tmdb = True
-    if imdb_tv and fork_metadata.is_placeholder(imdb_tv):  # META-01: stub records load from TMDb when TMDb has the show
-        tmdb_id = await fork_metadata.tmdb_id_for_imdb(imdb_id, "tv")
-        use_tmdb = bool(tmdb_id and await tmdb.details("tv", tmdb_id))
 
     if use_tmdb or not imdb_tv:
         if not tmdb_id and imdb_tv and imdb_tv.get("moviedb_id"):

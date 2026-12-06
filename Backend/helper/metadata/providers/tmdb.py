@@ -1,8 +1,10 @@
 """TMDb metadata provider."""
 from __future__ import annotations
 
+import asyncio
 from typing import Optional
 
+import aiohttp
 from themoviedb import aioTMDb
 
 from Backend.config import Telegram
@@ -30,6 +32,8 @@ from Backend.logger import LOGGER
 
 _tmdb_client: aioTMDb | None = None
 _tmdb_client_key: str | None = None
+_tmdb_session: aiohttp.ClientSession | None = None
+_tmdb_session_loop: asyncio.AbstractEventLoop | None = None
 _IMDB_IDS = BoundedDict(300)
 
 
@@ -44,10 +48,16 @@ def tmdb_api_key() -> str:
 
 
 def get_tmdb_client() -> aioTMDb:
-    global _tmdb_client, _tmdb_client_key
+    global _tmdb_client, _tmdb_client_key, _tmdb_session, _tmdb_session_loop
     current_key = tmdb_api_key()
+    loop = asyncio.get_running_loop()
+    if _tmdb_session is None or _tmdb_session.closed or _tmdb_session_loop is not loop:
+        # one keep-alive pool instead of a new connection (DNS + TLS) per request; with a session the
+        # library no longer raises on HTTP errors itself, so raise_for_status must stay on
+        _tmdb_session = aiohttp.ClientSession(raise_for_status=True, timeout=aiohttp.ClientTimeout(total=20))
+        _tmdb_session_loop, _tmdb_client = loop, None
     if _tmdb_client is None or _tmdb_client_key != current_key:
-        _tmdb_client = aioTMDb(key=current_key, language="en-US", region="US")
+        _tmdb_client = aioTMDb(key=current_key, session=_tmdb_session, language="en-US", region="US")
         _tmdb_client_key = current_key
     return _tmdb_client
 
@@ -114,19 +124,18 @@ async def _tmdb_alternative_titles(media_type: str, tmdb_id) -> list:
     cache_key = (media_type, tmdb_id)
 
     async def _produce():
-        titles: list = []
-        try:
-            client = get_tmdb_client()
-            async with API_SEMAPHORE:
-                target = client.movie(tmdb_id) if media_type == "movie" else client.tv(tmdb_id)
-                alt = await target.alternative_titles()
-            entries = list(getattr(alt, "titles", None) or []) + list(getattr(alt, "results", None) or [])
-            titles = [t for t in (getattr(e, "title", "") for e in entries) if t]
-        except Exception as e:
-            LOGGER.warning(f"TMDb alternative-titles fetch failed for {media_type} id={tmdb_id}: {e}")
-        return titles
+        client = get_tmdb_client()
+        async with API_SEMAPHORE:
+            target = client.movie(tmdb_id) if media_type == "movie" else client.tv(tmdb_id)
+            alt = await target.alternative_titles()
+        entries = list(getattr(alt, "titles", None) or []) + list(getattr(alt, "results", None) or [])
+        return [t for t in (getattr(e, "title", "") for e in entries) if t]
 
-    return await cached_call(ALT_TITLES_CACHE, cache_key, "alt_titles", _produce)
+    try:  # failures are not cached (as in details)
+        return await cached_call(ALT_TITLES_CACHE, cache_key, "alt_titles", _produce)
+    except Exception as e:  # type only: aiohttp messages carry the URL with the api_key
+        LOGGER.warning(f"TMDb alternative-titles fetch failed for {media_type} id={tmdb_id}: {type(e).__name__}")
+        return []
 
 
 async def pick_best(results, query_title: str, query_year: Optional[int], media_type: str):
@@ -180,50 +189,50 @@ async def safe_search(title: str, type_: str, year: Optional[int] = None):
     cache_key = f"tmdb_search::{type_}::{title}::{year}"
 
     async def _produce():
-        try:
-            results = await raw_search(title, type_, search_year)
-            best = await pick_best(results, title, year, type_)
-            if best is None and results:
-                top = results[0]
-                top_title = getattr(top, "title" if type_ == "movie" else "name", "?")
-                LOGGER.info(f"TMDb '{title}' (year={year}) top result '{top_title}' did not meet threshold")
-            return best
-        except Exception as e:
-            LOGGER.error(f"TMDb search failed for '{title}' [{type_}]: {e}")
-            return None
+        results = await raw_search(title, type_, search_year)
+        best = await pick_best(results, title, year, type_)
+        if best is None and results:
+            top = results[0]
+            top_title = getattr(top, "title" if type_ == "movie" else "name", "?")
+            LOGGER.info(f"TMDb '{title}' (year={year}) top result '{top_title}' did not meet threshold")
+        return best
 
-    return await cached_call(TMDB_SEARCH_CACHE, cache_key, "tmdb_search", _produce)
+    try:  # a real "no match" is cached; a failed request is not, so the title isn't pinned to Cinemeta
+        return await cached_call(TMDB_SEARCH_CACHE, cache_key, "tmdb_search", _produce)
+    except Exception as e:  # type only: aiohttp messages carry the URL with the api_key
+        LOGGER.error(f"TMDb search failed for '{title}' [{type_}]: {type(e).__name__}")
+        return None
 
 
 async def details(media_type: str, item_id):
     cache_key = (media_type, item_id)
 
     async def _produce():
-        try:
-            client = get_tmdb_client()
-            async with API_SEMAPHORE:
-                target = client.movie(item_id) if media_type == "movie" else client.tv(item_id)
-                det = await target.details(append_to_response="external_ids,credits")
-                det.images = await target.images()
-            return det
-        except Exception as e:
-            LOGGER.warning(f"TMDb {media_type} details fetch failed for id={item_id}: {e}")
-            return None
+        client = get_tmdb_client()
+        async with API_SEMAPHORE:
+            target = client.movie(item_id) if media_type == "movie" else client.tv(item_id)
+            det = await target.details(append_to_response="external_ids,credits")
+            det.images = await target.images()
+        return det
 
-    return await cached_call(TMDB_DETAILS_CACHE, cache_key, "tmdb_details", _produce)
+    try:  # a failure is not cached, so the next call asks TMDb again
+        return await cached_call(TMDB_DETAILS_CACHE, cache_key, "tmdb_details", _produce)
+    except Exception as e:  # type only: aiohttp messages carry the URL with the api_key
+        LOGGER.warning(f"TMDb {media_type} details fetch failed for id={item_id}: {type(e).__name__}")
+        return None
 
 
 async def episode_details(tv_id, season, episode):
     key = (tv_id, season, episode)
 
     async def _produce():
-        try:
-            async with API_SEMAPHORE:
-                return await get_tmdb_client().episode(tv_id, season, episode).details()
-        except Exception:
-            return None
+        async with API_SEMAPHORE:
+            return await get_tmdb_client().episode(tv_id, season, episode).details()
 
-    return await cached_call(EPISODE_CACHE, key, "tmdb_ep", _produce)
+    try:  # failures are not cached (as in details)
+        return await cached_call(EPISODE_CACHE, key, "tmdb_ep", _produce)
+    except Exception:
+        return None
 
 
 async def external_imdb_id(media_type: str, tmdb_id) -> str | None:
@@ -238,10 +247,12 @@ async def external_imdb_id(media_type: str, tmdb_id) -> str | None:
             target = client.movie(tmdb_id) if media_type == "movie" else client.tv(tmdb_id)
             return getattr(await target.external_ids(), "imdb_id", None)
 
-    try:
-        return await cached_call(_IMDB_IDS, (media_type, tmdb_id), "tmdb_imdb_id", _produce)
-    except Exception:
-        return None
+    for attempt in (1, 2):  # one retry: on the Pi a fresh connection per call is sometimes reset
+        try:
+            return await cached_call(_IMDB_IDS, (media_type, tmdb_id), "tmdb_imdb_id", _produce)
+        except Exception as e:  # type only: aiohttp messages carry the URL with the api_key
+            LOGGER.warning(f"TMDb external_ids failed for {media_type} id={tmdb_id} (try {attempt}): {type(e).__name__}")
+    return None
 
 
 def build_movie_payload(movie, quality, encoded_string) -> dict:

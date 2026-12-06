@@ -56,6 +56,9 @@
 @media (max-width: 640px) {
     .tool-card { padding: 1.1rem 1rem; }
 }
+/* Files shows only the panel's progress (bulk deletes, operations started on Tools); the controls live on Tools */
+#fmp-card > :not(#fmp-progress), #fmp-progress > .divider:first-child { display: none; }
+#fmp-card:not(:has(#fmp-progress:not(.hidden))) { display: none; }
 
 /* Files page (FILES-01..13) */
 .ff-filters { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: .75rem; }
@@ -112,6 +115,9 @@
     <div>
         <h1 class="page-title">Files</h1>
         <p class="page-sub">Browse unsorted files from your channels</p>
+    </div>
+    <div class="page-actions">
+        <a href="/admin/tools" class="btn btn-ghost"><i class="fa-solid fa-broom"></i> Scan &amp; Tidy</a>
     </div>
 </header>
 
