@@ -56,7 +56,7 @@ from Backend.helper.metadata import (
 from Backend.helper.passwords import hash_password, verify_password
 from Backend.helper.pyro import get_readable_file_size, get_readable_time
 from Backend.helper.scan_manager import dbcheck_manager, duplicate_manager, scan_manager
-from Backend.fork_ext import metadata as fork_metadata
+from Backend.fork_ext import episodes as fork_episodes, metadata as fork_metadata
 from Backend.fork_ext.stage import check_access, is_stage_chat, scan_targets
 from Backend.fork_ext.stage.settings import clean_payload as clean_fork_settings
 from Backend.helper.session_auth import (
@@ -1038,6 +1038,8 @@ async def apply_media_rescan_api(request: Request, tmdb_id: str | int, db_index:
 
     if not metadata:
         raise HTTPException(status_code=404, detail="Unable to fetch metadata for selected item.")
+    if media_type == "tv":
+        await fork_episodes.claim_cinemeta_id(db, db_index, tmdb_id, metadata)
 
     updated_doc = await db.replace_media_metadata(
         media_type=media_type,
@@ -1048,11 +1050,15 @@ async def apply_media_rescan_api(request: Request, tmdb_id: str | int, db_index:
 
     if not updated_doc:
         raise HTTPException(status_code=500, detail="Failed to replace media metadata.")
+    stale = 0
+    if media_type == "tv":
+        updated_doc, stale = await fork_episodes.refresh_show(db, updated_doc)
     asyncio.create_task(retag_media(_scan_client(), media_type, updated_doc))
 
     return {
         "success": True,
-        "message": "Metadata rescanned successfully.",
+        "message": "Metadata rescanned successfully." + (
+            f" Episode details for {stale} season(s) couldn't be fetched; rescan again to retry." if stale else ""),
         "redirect_tmdb_id": updated_doc.get("tmdb_id"),
         "db_index": updated_doc.get("db_index", db_index),
         "media_type": media_type,
@@ -1340,6 +1346,8 @@ async def manual_add_media_api(payload: dict) -> dict:
             "episode_overview": payload.get("episode_overview") or "",
             "episode_released": payload.get("episode_released") or "",
         }
+        found = await fork_episodes.episode_fields(base, season_number, episode_number, quality)
+        tv_extra.update({k: v for k, v in found.items() if not payload.get(k)})  # what the caller typed wins
     elif thumb_url and not base.get("backdrop"):
         base["backdrop"] = thumb_url
 

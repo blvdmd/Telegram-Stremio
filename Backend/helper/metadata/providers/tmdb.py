@@ -322,7 +322,7 @@ def build_tv_payload(tv, ep, season, episode, quality, encoded_string) -> dict:
         "season_number": season,
         "episode_number": episode,
         "episode_title": getattr(ep, "name", fallback_ep_title) if ep else fallback_ep_title,
-        "episode_backdrop": format_tmdb_image(getattr(ep, "still_path", None), "original") if ep else "",
+        "episode_backdrop": format_tmdb_image(getattr(ep, "still_path", None), "w500") if ep else "",
         "episode_overview": getattr(ep, "overview", "") if ep else "",
         "episode_released": (
             ep.air_date.strftime("%Y-%m-%dT05:00:00.000Z")

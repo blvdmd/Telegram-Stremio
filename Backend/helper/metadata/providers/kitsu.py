@@ -405,7 +405,7 @@ async def _tmdb_episode_fields(tmdb_id: int, season: int, episode: int) -> dict:
         return {
             "episode_title": name if name and not _is_mostly_cjk(name) else "",
             "episode_overview": overview if overview and not _is_mostly_cjk(overview) else "",
-            "episode_backdrop": format_tmdb_image(still, "original") if still else "",
+            "episode_backdrop": format_tmdb_image(still, "w500") if still else "",
             "episode_released": str(air) if air else "",
             "episode_rating": rating,
         }
