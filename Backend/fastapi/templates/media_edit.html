@@ -334,6 +334,10 @@
                 <i class="fa-solid fa-magnifying-glass"></i> Search Matches
             </button>
         </div>
+        <label class="flex items-center gap-2 mt-3 text-sm muted">
+            <input type="checkbox" id="rescan-other-type">
+            {{ 'Try movie titles (moves every file of this show into the picked movie)' if media_type == 'tv' else 'Try TV shows (moves the files into one episode of the picked show)' }}
+        </label>
 
         <div id="rescan-state" class="muted text-sm mt-4 hidden"></div>
 
@@ -798,6 +802,8 @@
 
     let selectedRescanMatch = null;
     let latestRescanResults = [];
+    let latestRescanType = mediaType;
+    const otherType = mediaType === 'tv' ? 'movie' : 'tv';
 
     function escapeHtml(value) {
         return String(value ?? '')
@@ -852,9 +858,11 @@
         resultsEl.innerHTML = '';
         setRescanState('Searching matches...', true);
 
+        const otherBox = document.getElementById('rescan-other-type');
+        const searchType = otherBox.checked ? otherType : mediaType;
         try {
             const params = new URLSearchParams({
-                media_type: mediaType,
+                media_type: searchType,
                 query
             });
 
@@ -868,12 +876,21 @@
 
             if (!response.ok) {
                 setRescanState('', false);
+                const linkType = response.headers.get('X-Other-Type');
+                const label = (t) => t === 'tv' ? 'TV show' : 'movie';
+                if (linkType && confirm(`This title is a ${label(mediaType)}, but the pasted link is a ${label(linkType)}.\n\n` +
+                        (linkType === mediaType ? `Search ${label(mediaType)}s instead?` :
+                         `Search ${label(linkType)}s instead? Applying a match moves this title's files to it.`))) {
+                    otherBox.checked = linkType !== mediaType;
+                    return searchRescanCandidates();
+                }
                 showErrorMessage(data.detail || 'Failed to search matches.');
                 return;
             }
 
             const results = data.results || [];
             latestRescanResults = results;
+            latestRescanType = searchType;
 
             if (!results.length) {
                 setRescanState('No matches found.', true);
@@ -945,15 +962,32 @@
             return;
         }
 
-        if (!confirm(`Replace current metadata with "${selectedRescanMatch.title}"?\n\nExisting Telegram files will stay safe.`)) {
-            return;
+        const body = { selected_id: String(selectedId), target_type: latestRescanType };
+        if (latestRescanType === mediaType) {
+            if (!confirm(`Replace current metadata with "${selectedRescanMatch.title}"?\n\nExisting Telegram files will stay safe.`)) {
+                return;
+            }
+        } else if (latestRescanType === 'movie') {
+            if (!confirm(`Move every file of this show into the movie "${selectedRescanMatch.title}"?\n\nEach file becomes a version of the movie and this show is removed. Telegram files stay safe.`)) {
+                return;
+            }
+        } else {
+            const answer = prompt(`Move this movie's files into one episode of "${selectedRescanMatch.title}".\n\nSeason and episode (e.g. S01E01):`, 'S01E01');
+            if (answer === null) return;
+            const se = answer.match(/^\s*S?(\d+)\s*[EX](\d+)\s*$/i);
+            if (!se || Number(se[2]) < 1) {
+                showErrorMessage('Enter the season and episode like S01E01.');
+                return;
+            }
+            body.season = Number(se[1]);
+            body.episode = Number(se[2]);
         }
 
         try {
             const response = await fetch(`/api/media/rescan/apply?tmdb_id=${tmdbId}&db_index=${dbIndex}&media_type=${mediaType}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ selected_id: String(selectedId) })
+                body: JSON.stringify(body)
             });
 
             const data = await response.json().catch(() => ({}));
@@ -969,7 +1003,7 @@
             const newDbIndex = data.db_index || dbIndex;
 
             setTimeout(() => {
-                window.location.href = `/media/edit?tmdb_id=${newTmdbId}&db_index=${newDbIndex}&media_type=${mediaType}`;
+                window.location.href = `/media/edit?tmdb_id=${newTmdbId}&db_index=${newDbIndex}&media_type=${data.media_type || mediaType}`;
             }, 700);
         } catch (error) {
             console.error('Apply rescan failed:', error);

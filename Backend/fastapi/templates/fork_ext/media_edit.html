@@ -293,6 +293,43 @@
     load();
 })();
 </script>
+<script>
+/* fork_ext META-11: "Fix this file" on single-file rows, only while a file fixing session (Settings) is active. */
+(() => {
+    if (!document.querySelector('.file-row')) return;
+    let timer = null;
+    const clear = () => document.querySelectorAll('.ffx-fix').forEach(a => a.parentNode.remove());
+    const refresh = () => fetch(`/api/file-fix/links?tmdb_id={{ tmdb_id|int }}&db_index={{ db_index|int }}&media_type={{ 'tv' if media_type == 'tv' else 'movie' }}`)
+        .then(res => res.ok ? res.json() : null)
+        .then(d => {
+            clearTimeout(timer);
+            clear();
+            if (!d || !d.active) return;
+            for (const row of document.querySelectorAll('.file-row')) {
+                const link = d.links[row.querySelector('[data-id]')?.dataset.id];
+                const main = row.querySelector('.file-main');
+                if (!link || !main) continue;
+                const a = document.createElement('a');
+                a.className = 'fme-link ffx-fix';
+                a.href = `/media/manage?media_type={{ 'tv' if media_type == 'tv' else 'movie' }}&add=1&fix=1&link=${encodeURIComponent(link)}`;
+                a.title = 'Move this file to another title, type or episode';
+                const icon = document.createElement('i');
+                icon.className = 'fa-solid fa-screwdriver-wrench';
+                a.append(icon, 'Fix this file');
+                const box = document.createElement('div');
+                box.className = 'fme-links';
+                box.append(a);
+                main.append(box);
+            }
+            // the session ends on its own: drop the buttons then (the server refuses fixes after that anyway)
+            timer = setTimeout(clear, new Date(d.until) - Date.now());
+        })
+        .catch(e => console.error(e));
+    refresh();
+    // started or ended in Settings in another tab: catch up when this tab is shown again
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refresh(); });
+})();
+</script>
 {% if open_tab == 'content' %}
 <script>
 /* fork_ext EDT: Settings → Open titles on → Content. Runs as soon as it's parsed (not on DOMContentLoaded) to keep Details from flashing; a #tab in the link still wins. */

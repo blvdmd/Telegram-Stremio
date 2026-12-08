@@ -44,7 +44,10 @@ async def resolve_movie(
             LOGGER.warning(f"Cinemeta explicit movie fetch failed [{imdb_id}]: {e}")
 
     # 1) TMDB first
-    if not tmdb_id:
+    explicit = explicit_imdb or force_tmdb  # a tagged id: never swap in another title found by name
+    if not tmdb_id and explicit_imdb:
+        tmdb_id = await fork_metadata.tmdb_id_for_imdb(imdb_id, "movie")
+    if not tmdb_id and not explicit:
         hit = await tmdb.safe_search(title, "movie", year)
         if hit:
             tmdb_id = hit.id
@@ -56,7 +59,7 @@ async def resolve_movie(
 
     # 2) Cinemeta fallback
     LOGGER.info(f"[MOVIE] TMDB miss for '{title}' -> Cinemeta")
-    if not imdb_id:
+    if not imdb_id and not explicit:
         imdb_id = await cinemeta.safe_search(title, "movie", year)
     if imdb_id:
         try:
@@ -114,9 +117,10 @@ async def resolve_series(
         except Exception as e:
             LOGGER.warning(f"Cinemeta explicit TV fetch failed [{imdb_id}]: {e}")
 
-    # 1) TVDB
+    # 1) TVDB (title search only: skipped for a tagged id, which must never be swapped for another title)
+    explicit = explicit_imdb or force_tmdb
     try:
-        result = await tvdb.fetch_series_metadata(
+        result = None if explicit else await tvdb.fetch_series_metadata(
             title, season, episode, encoded_string, year=year, quality=quality
         )
         if result:
@@ -127,7 +131,7 @@ async def resolve_series(
 
     # 2) Cinemeta
     LOGGER.info(f"[SERIES] TVDB miss for '{title}' -> Cinemeta")
-    if not imdb_id:
+    if not imdb_id and not explicit:
         imdb_id = await cinemeta.safe_search(title, "tvSeries", year)
     if imdb_id:
         try:
@@ -148,7 +152,9 @@ async def resolve_series(
 
     # 3) TMDB
     LOGGER.info(f"[SERIES] Cinemeta miss for '{title}' -> TMDB")
-    if not tmdb_id:
+    if not tmdb_id and explicit_imdb:
+        tmdb_id = await fork_metadata.tmdb_id_for_imdb(imdb_id, "tv")
+    if not tmdb_id and not explicit:
         hit = await tmdb.safe_search(title, "tv", year)
         if hit:
             tmdb_id = hit.id

@@ -56,7 +56,7 @@ from Backend.helper.metadata import (
 from Backend.helper.passwords import hash_password, verify_password
 from Backend.helper.pyro import get_readable_file_size, get_readable_time
 from Backend.helper.scan_manager import dbcheck_manager, duplicate_manager, scan_manager
-from Backend.fork_ext import episodes as fork_episodes, metadata as fork_metadata
+from Backend.fork_ext import episodes as fork_episodes, file_fix as fork_file_fix, metadata as fork_metadata, type_switch as fork_type_switch
 from Backend.fork_ext.stage import check_access, is_stage_chat, scan_targets
 from Backend.fork_ext.stage.settings import clean_payload as clean_fork_settings
 from Backend.helper.session_auth import (
@@ -997,7 +997,7 @@ async def search_media_rescan_api(media_type: str, query: str, year: int | None 
     if media_type not in ("movie", "tv"):
         raise HTTPException(status_code=400, detail="Invalid media_type.")
     if wrong_type := await fork_metadata.wrong_type_message(query, media_type):
-        raise HTTPException(status_code=400, detail=wrong_type)
+        raise HTTPException(status_code=400, detail=wrong_type, headers={"X-Other-Type": "tv" if media_type == "movie" else "movie"})
 
     if media_type == "movie":
         results = await search_movie_candidates(query=query, year=year)
@@ -1028,6 +1028,7 @@ async def apply_media_rescan_api(request: Request, tmdb_id: str | int, db_index:
     current_doc = await db.get_document(media_type, tmdb_id, db_index)
     if not current_doc:
         raise HTTPException(status_code=404, detail="Media not found.")
+    source_type, media_type = media_type, body.get("target_type") or media_type
 
     if media_type == "movie":
         metadata = await fetch_selected_movie_metadata(selected_id)
@@ -1039,14 +1040,18 @@ async def apply_media_rescan_api(request: Request, tmdb_id: str | int, db_index:
     if not metadata:
         raise HTTPException(status_code=404, detail="Unable to fetch metadata for selected item.")
     if media_type == "tv":
-        await fork_episodes.claim_cinemeta_id(db, db_index, tmdb_id, metadata)
+        await fork_episodes.claim_cinemeta_id(db, db_index, tmdb_id if source_type == "tv" else 0, metadata)
 
-    updated_doc = await db.replace_media_metadata(
-        media_type=media_type,
-        tmdb_id=tmdb_id,
-        db_index=db_index,
-        metadata=metadata,
-    )
+    if source_type != media_type:
+        updated_doc = await fork_type_switch.switch_type(
+            db, source_type, tmdb_id, db_index, metadata, body.get("season"), body.get("episode"))
+    else:
+        updated_doc = await db.replace_media_metadata(
+            media_type=media_type,
+            tmdb_id=tmdb_id,
+            db_index=db_index,
+            metadata=metadata,
+        )
 
     if not updated_doc:
         raise HTTPException(status_code=500, detail="Failed to replace media metadata.")
@@ -1282,6 +1287,7 @@ async def manual_add_media_api(payload: dict) -> dict:
 
     primary = resolved_parts[0]
     is_split = len(resolved_parts) > 1
+    fix = await fork_file_fix.begin(db, payload, resolved_parts)
     raw_name = (stream.get("name") or primary["name"]).strip()
     name = strip_part_suffix(raw_name) if is_split else raw_name
 
@@ -1372,6 +1378,7 @@ async def manual_add_media_api(payload: dict) -> dict:
         )
         if not updated_id:
             raise HTTPException(status_code=500, detail="Failed to add media (validation error).")
+        await fork_file_fix.finish(db, fix)  # before the caption edit: its handler looks the file up by message
         await stamp_caption_by_ref(client, p_channel, p_msg, metadata_info)
 
     result_tmdb_id = base["tmdb_id"]

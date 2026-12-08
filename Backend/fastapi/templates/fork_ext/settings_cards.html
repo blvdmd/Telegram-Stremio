@@ -72,6 +72,27 @@
         <p style="color:var(--text-sec);font-size:0.8rem;margin-top:0.4rem">Which tab a movie or show's Edit page shows first. A link that names a tab (like <code>#subtitles</code>) still opens that tab.</p>
     </div>
 
+    <!-- ── File fixing session (fork_ext, META-11) ──────────────────────── -->
+    <div class="settings-card" id="fork-filefix-card">
+        <h2><i class="fa-solid fa-screwdriver-wrench"></i> File Fixing Session</h2>
+        <p style="font-size:0.78rem;color:var(--text-sec);margin-bottom:0.75rem">
+            <i class="fa-solid fa-circle-info"></i>
+            While a session is on, file rows on Edit pages show <strong>Fix this file</strong>: move one file to another title, type (movie or TV) or episode. It takes effect right away; no need to save. A restart ends the session.
+        </p>
+        <label class="s-label" for="file_fix_hours">DURATION</label>
+        <select id="file_fix_hours" class="s-input">
+            <option value="1">1 hour</option>
+            <option value="2">2 hours</option>
+            <option value="4">4 hours</option>
+            <option value="24">1 day</option>
+        </select>
+        <div style="display:flex;gap:0.5rem;margin-top:0.75rem">
+            <button type="button" class="add-btn" id="file_fix_start">Start session</button>
+            <button type="button" class="add-btn" id="file_fix_end" hidden>End session</button>
+        </div>
+        <p id="file_fix_status" style="font-size:0.85rem;margin-top:0.75rem;color:var(--text-sec)"></p>
+    </div>
+
 <script>
 /* fork_ext cards: filled with textContent / .value only, so nothing needs escaping. */
 const forkCards = { stage: null, players: null, streaming: null };
@@ -202,7 +223,7 @@ async function forkSettingsRefresh() {
 /* fork_ext unsaved-changes guard (SET-UNSAVED): warn before leaving Settings with edits that were never saved. */
 const forkUnsaved = (() => {
     // Helpers that aren't settings: list "add" boxes, Telegram login, live-log toggle, formatter preset picker and preview.
-    const SKIP = '[type="file"], [id$="_new"], [id^="sess-"], #log-live-toggle, #formatter_copy, #formatter_sample';
+    const SKIP = '[type="file"], [id$="_new"], [id^="sess-"], #log-live-toggle, #formatter_copy, #formatter_sample, #file_fix_hours';
     let saved = null;
     let leaving = false;
     const FIELDS = ['input', 'select', 'textarea', '[data-list]'].map(s => `#settings-root ${s}`).join(', ');
@@ -228,4 +249,38 @@ const forkUnsaved = (() => {
 })();
 
 window.addEventListener('DOMContentLoaded', forkSettingsRefresh);
+
+/* fork_ext META-11: file fixing session; acts at once, outside the Save button. */
+(() => {
+    const $ = id => document.getElementById(id);
+    let timer = null;
+    function show(s) {
+        clearTimeout(timer);
+        $('file_fix_start').hidden = s.active;
+        $('file_fix_end').hidden = !s.active;
+        $('file_fix_hours').disabled = s.active;
+        const line = $('file_fix_status');
+        line.textContent = s.active ? `On until ${new Date(s.until).toLocaleString()}` : 'Off';
+        line.style.color = s.active ? 'var(--ok)' : 'var(--text-sec)';
+        if (s.active) timer = setTimeout(() => show({ active: false }), new Date(s.until) - Date.now());
+    }
+    async function call(method, body) {
+        try {
+            const res = await fetch('/api/file-fix/session', {
+                method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${res.status}`);
+            show(data);
+        } catch (e) {
+            $('file_fix_status').textContent = e.message || "Couldn't reach the server.";
+        }
+    }
+    window.addEventListener('DOMContentLoaded', () => {
+        if (!$('file_fix_start')) return;
+        $('file_fix_start').addEventListener('click', () => call('POST', { hours: Number($('file_fix_hours').value) }));
+        $('file_fix_end').addEventListener('click', () => call('DELETE'));
+        call('GET');
+    });
+})();
 </script>

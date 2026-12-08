@@ -208,6 +208,10 @@ async def metadata(
                     result["episode_number"] = int(episode)
             if result is not None and combined:
                 apply_combined_override(result, combined)
+            if result is None and str(default_id or "").startswith("tt"):
+                # the tagged id is a movie, the S/E came from the name (e.g. "Generation.9-11" read as S09E11)
+                LOGGER.info(f"No series for tagged {default_id}, trying it as a movie: {title}")
+                result = await resolve_movie(title, encoded_string, year=year, quality=quality, default_id=default_id)
         else:
             LOGGER.info(f"Fetching Movie metadata: {title} (year={year})")
             result = None
@@ -401,7 +405,10 @@ def caption_with_id(caption: str, metadata_info: dict) -> str | None:
     if not link:
         return None
     lines = (line.strip() for line in ID_REFS.sub("", caption or "").split("\n"))
-    base = html.escape("\n".join(l for l in lines if l and l.upper() not in ("IMDB", "TMDB")), quote=False)
+    text = "\n".join(l for l in lines if l and l.upper() not in ("IMDB", "TMDB"))
+    # Telegram caps captions at 1024 UTF-16 units of visible text: cut the end to fit "\nIMDB", with a margin
+    text = text.encode("utf-16-le")[:(1024 - 5 - 19) * 2].decode("utf-16-le", "ignore").rstrip()
+    base = html.escape(text, quote=False)
     tag = f'<a href="{link}">{"IMDB" if "imdb.com" in link else "TMDB"}</a>'
     return f"{base}\n{tag}" if base else tag
 

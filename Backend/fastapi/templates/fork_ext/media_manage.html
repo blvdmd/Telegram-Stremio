@@ -84,6 +84,23 @@
     document.addEventListener('DOMContentLoaded', async () => {
         const $ = id => document.getElementById(id);
         $('ma-parts').querySelector('.ma-part-url').value = link;
+        if (params.get('fix') === '1') {  // META-11: "Fix this file" from an Edit page
+            const heading = document.querySelector('#manual-add-modal h2');
+            const before = heading.innerHTML;
+            heading.textContent = 'Fix this file';
+            const note = Object.assign(document.createElement('p'), { className: 'text-xs text-text-secondary' });
+            note.textContent = 'Pick the right type, title and episode. Saving moves this file there and removes it from where it is listed now; the Telegram message stays.';
+            $('ma-parts').before(note);
+            window.maFix = true;
+            const close = window.closeManualAdd;
+            window.closeManualAdd = (...args) => {  // a later "Add Content" on this page is a plain add again
+                window.maFix = false;
+                heading.innerHTML = before;
+                note.remove();
+                window.closeManualAdd = close;
+                return close(...args);
+            };
+        }
         let d;
         try {
             const res = await fetch('/api/media/resolve-telegram', {

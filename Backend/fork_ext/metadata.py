@@ -1,6 +1,7 @@
 """META: Cinemeta placeholder records on explicit IMDb ids fall back to TMDB."""
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 from Backend.helper.metadata.common import API_SEMAPHORE, extract_default_id, split_default_id
@@ -54,6 +55,12 @@ async def wrong_type_message(query: str, media_type: str) -> Optional[str]:
     """META-03: a pasted IMDb id that TMDb lists only as the other type; Cinemeta would serve an unrelated title."""
     imdb_id, _, explicit, _ = split_default_id(extract_default_id(query or ""))
     if not explicit:
+        # META-10: a TMDB link names its type; the bare number would be looked up as this type
+        link = re.search(r"/(movie|tv)/\d+", query or "", re.I)
+        kind = link and link.group(1).lower()
+        if kind and kind != media_type:
+            what = "a movie, not a TV series" if kind == "movie" else "a TV series, not a movie"
+            return f"This TMDB link is {what}. Switch the type to {'Movie' if kind == 'movie' else 'TV Show'} and search again."
         return None
     try:
         async with API_SEMAPHORE:

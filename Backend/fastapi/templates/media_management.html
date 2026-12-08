@@ -907,6 +907,7 @@
         };
 
         if (maSelectedId) payload.selected_id = maSelectedId;
+        if (window.maFix) payload.fix = true;
 
         if (maType === 'tv') {
             const s = document.getElementById('ma-season').value.trim();
