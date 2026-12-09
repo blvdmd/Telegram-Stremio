@@ -17,8 +17,11 @@ COPIES = "stage_copies"
 LAST_SEEN_ID = "stage_last_seen"
 ATTEMPTS = 3
 TRUE_VALUES = ("true", "1", "yes")
+MAX_GAP = 1000  # upper_bound's reach; a bigger jump (long downtime) is left to a Scan
 
 _in_flight: set = set()
+# update workers reach this in delivery order; unlocked, DB round-trips can finish out of order and fake a gap
+_seen_lock = asyncio.Lock()
 _index_ready = False
 _access: dict = {}  # stage chat id -> "" when get_chat worked, else the off reason
 _titles: dict = {}  # stage chat id -> title from the last successful get_chat
@@ -155,11 +158,16 @@ async def _copies():
     return collection
 
 
-async def record_last_seen(msg_id: int) -> None:
+async def record_last_seen(msg_id: int, chat_id: Optional[int] = None) -> Optional[int]:
+    """Raises the highest seen stage message id; returns the previous one for chat_id (0 when unknown, None on failure).
+    Kept per chat too, so switching the stage channel never reads another channel's ids as a gap."""
+    update = {"msg_id": int(msg_id), **({f"msg_id:{chat_id}": int(msg_id)} if chat_id else {})}
     try:
-        await _tracking()["state"].update_one({"_id": LAST_SEEN_ID}, {"$max": {"msg_id": int(msg_id)}}, upsert=True)
+        before = await _tracking()["state"].find_one_and_update({"_id": LAST_SEEN_ID}, {"$max": update}, upsert=True)
+        return int((before or {}).get(f"msg_id:{chat_id}", 0)) if chat_id else 0
     except Exception as e:
         LOGGER.warning(f"[Stage] Could not record last seen stage message {msg_id}: {e}")
+        return None
 
 
 async def copied_ids() -> set:
@@ -280,16 +288,59 @@ async def copy_to_auth(client, msg, stats: Optional[dict] = None):
         _in_flight.discard(key)
 
 
+async def _copy_and_ingest(client, msg) -> None:
+    if not is_stage_media(msg):
+        return
+    copy = await copy_to_auth(client, msg)
+    if copy:
+        # Imported here: importing the receiver module starts its queue task.
+        from Backend.pyrofork.plugins.receiver import ingest_message
+        await ingest_message(client, copy, source_message=msg)
+
+
+async def _last_copied(chat_id: int) -> int:
+    """Highest copied stage message of chat_id: the gap baseline before its first recorded post (e.g. right after an update)."""
+    try:
+        doc = await (await _copies()).find_one({"stage_chat_id": int(chat_id)}, sort=[("stage_msg_id", -1)])
+        return int(doc["stage_msg_id"]) if doc else 0
+    except Exception as e:
+        LOGGER.warning(f"[Stage] Could not read the last copied stage message: {e}")
+        return 0
+
+
+async def catch_up(client, chat_id: int, ids: range) -> None:
+    """Posts Telegram never delivered: a burst gets one UpdateChannelTooLong, which pyrofork only logs."""
+    LOGGER.warning(f"[Stage] Stage messages {ids[0]}-{ids[-1]} never arrived; fetching them")
+    found = 0
+    for start in range(0, len(ids), 200):  # get_messages takes up to 200 ids
+        try:
+            batch = await client.get_messages(chat_id, list(ids[start:start + 200]))
+        except Exception as e:
+            LOGGER.warning(f"[Stage] Could not fetch skipped stage messages ({e}); run a Scan on the stage channel")
+            return
+        for msg in batch:
+            if getattr(msg, "empty", False) or not is_stage_media(msg):
+                continue
+            found += 1
+            try:
+                await _copy_and_ingest(client, msg)
+            except Exception as e:
+                LOGGER.exception(f"[Stage] Error handling skipped stage message {msg.id}: {e}")
+    LOGGER.info(f"[Stage] Caught up {found} skipped stage media post(s)")
+
+
 #----- group -1 handler body; never raises, so later groups (the receiver) still run
 async def handle_stage_post(client, msg) -> None:
     try:
-        await record_last_seen(msg.id)
-        if not is_stage_media(msg):
-            return
-        copy = await copy_to_auth(client, msg)
-        if copy:
-            # Imported here: importing the receiver module starts its queue task.
-            from Backend.pyrofork.plugins.receiver import ingest_message
-            await ingest_message(client, copy, source_message=msg)
+        async with _seen_lock:
+            before = await record_last_seen(msg.id, msg.chat.id)
+            if before == 0:  # never recorded for this chat (None: the write failed, so no catch-up)
+                before = await _last_copied(msg.chat.id)
+        if before and msg.id - before > MAX_GAP:
+            LOGGER.warning(f"[Stage] {msg.id - before - 1} stage messages since {before} never arrived; "
+                           "too many to fetch here, run a Scan on the stage channel")
+        elif before and msg.id - before > 1:
+            await catch_up(client, msg.chat.id, range(before + 1, msg.id))
+        await _copy_and_ingest(client, msg)
     except Exception as e:
         LOGGER.exception(f"[Stage] Error handling stage message {getattr(msg, 'id', '?')}: {e}")

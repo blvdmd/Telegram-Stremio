@@ -608,6 +608,8 @@ The card reads `GET /api/stage/status` (on or off with the reason, channel id an
 
 **Re-check:** if the bot couldn't open the stage channel (for example it wasn't an admin yet), fix that and reload Settings (or open the Tools / maintenance channel list): the failed check is tried again, so stage turns on without a restart.
 
+**Big batches:** when many files land in the stage channel at once, Telegram sends the bot a "too many new posts" notice instead of every post (a `[Stage]` warning when the notice names the stage channel; Telegram's general version never reaches the app). The next stage post notices the jump in message ids and fetches the skipped posts, so they're copied then, with "Stage messages X-Y never arrived; fetching them" in the log. Right after an update, the first post compares with the last stage post that was copied. If the batch was the last thing you posted, forward one more file or run a scan of the stage channel. Jumps over 1000 messages are left to a scan.
+
 **Catching up after downtime:** stage posts made while the bot was offline are copied by a channel scan. On the **Tools** page the stage channel is listed first, labelled **"(Stage)"**, and a scan always visits it before the auth channels. The scan copies each stage file that has no copy yet and indexes the copy; the auth-channel pass then skips copies that are already indexed. Rescanning the stage channel only restarts its scan position; it never removes copies or their mapping. Scans only accept the stage channel (when it is on) and your auth channels: other channel ids are dropped from a request, and a request with only unknown ids is refused with "None of the requested channels are configured for scanning".
 
 ## 🎞️ Media pages
